@@ -22,7 +22,7 @@ import { handleQueuedWorkflowRunAtTaskStart } from '../concurrency/handle_queued
 import type { WorkflowsExecutionEngineConfig } from '../config';
 import { emitWorkflowExecutionFailedEventIfFailed } from '../lib/emit_workflow_execution_failed_event';
 import { emitWorkflowIdentityFailureEvent } from '../lib/emit_workflow_identity_failure_event';
-import { hasWorkflowAccess } from '../lib/has_workflow_access';
+import { hasExecutionAccess } from '../lib/has_workflow_access';
 import { toWorkflowIdentityTaskError } from '../lib/workflow_identity_task_error';
 import type { WorkflowsMeteringService } from '../metering';
 import type { StepExecutionRepository } from '../repositories/step_execution_repository';
@@ -138,7 +138,7 @@ async function runWorkflowWithRequest({
     execution.isTestRun && execution.isEphemeral !== false ? 'edit' : 'execute';
   if (
     currentWorkflow &&
-    !(await hasWorkflowAccess(currentWorkflow, fakeRequest, dependencies.coreStart, {
+    !(await hasExecutionAccess(currentWorkflow, execution, fakeRequest, dependencies.coreStart, {
       id: execution.workflowId,
       spaceId,
       operation: requiredPermission,
