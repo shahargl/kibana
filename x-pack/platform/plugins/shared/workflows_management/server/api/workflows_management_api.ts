@@ -8,6 +8,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
 import type { estypes } from '@elastic/elasticsearch';
+import Boom from '@hapi/boom';
 import { WORKFLOW_KI_TYPE } from '@kbn/agent-builder-elastic-ai-index-ki-types';
 import type {
   AgentBuilderSmlPluginStart,
@@ -130,7 +131,7 @@ import type {
   WorkflowExecutionStatusCountsParams,
   WorkflowExecutionStatusItem,
 } from '../services/workflow_execution_query_service';
-import { assertDraftRunAsUnchanged } from '../services/workflow_run_as';
+import { assertDraftRunAsUnchanged, getSavedRunAs } from '../services/workflow_run_as';
 import { ensureWorkflowServiceAccountMutationAuthorized } from '../services/workflow_service_account_binding';
 
 export type SmlIndexAttachmentFn = (params: SmlIndexAttachmentParams) => Promise<void>;
@@ -1360,6 +1361,15 @@ export class WorkflowsManagementApi {
     const workflowJson = transformWorkflowYamlJsontoEsWorkflow(validation.parsedWorkflow);
     if (workflowYaml)
       assertDraftRunAsUnchanged(existingWorkflow, workflowJson.definition?.settings?.run_as);
+    // The editor can submit the saved YAML verbatim. Run the stored definition in that case,
+    // not a client-supplied draft or a fresh parse with different defaults.
+    const savedOwner = getSavedRunAs(existingWorkflow) === 'owner';
+    if (
+      savedOwner &&
+      (!existingWorkflow?.definition || resolvedYaml !== existingWorkflow.yaml || isDebugRun)
+    ) {
+      throw Boom.badRequest('Run as owner requires the latest saved workflow without debugging.');
+    }
     if (isDebugRun && getRunAsServiceAccountId(workflowJson.definition?.settings)) {
       await this.assertBoundWorkflowDebugAuthorized(request);
     }
@@ -1370,7 +1380,7 @@ export class WorkflowsManagementApi {
         id: resolvedWorkflowId,
         name: workflowJson.name,
         enabled: workflowJson.enabled,
-        definition: workflowJson.definition,
+        definition: savedOwner ? existingWorkflow?.definition : workflowJson.definition,
         yaml: resolvedYaml,
         version: existingWorkflow?.version,
         ...(existingWorkflow?.workflowUid ? { workflowUid: existingWorkflow.workflowUid } : {}),
@@ -1382,7 +1392,7 @@ export class WorkflowsManagementApi {
         templateVersion: existingWorkflow?.templateVersion,
         templateOrigin: existingWorkflow?.templateOrigin,
       },
-      { isTestRun: true, isEphemeral: Boolean(workflowYaml) }
+      { isTestRun: true, isEphemeral: Boolean(workflowYaml) && !savedOwner }
     );
     // A test run is still a top-level run: it holds the same concurrency slot and would
     // fail the same way on an inherited step. Unsaved drafts of delegated-identity-only

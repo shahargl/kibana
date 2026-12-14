@@ -10,6 +10,7 @@ import type { CloudSetup, CloudStart } from '@kbn/cloud-plugin/server';
 import type { CoreStart, KibanaRequest } from '@kbn/core/server';
 import type { LicensingPluginStart } from '@kbn/licensing-plugin/server';
 import type { SecretsPluginStart } from '@kbn/secrets-plugin/server';
+import type { SecurityPluginStart } from '@kbn/security-plugin-types-server';
 import type {
   TaskManagerSetupContract,
   TaskManagerStartContract,
@@ -102,6 +103,7 @@ export interface WorkflowsExecutionEnginePluginSetupDeps {
 }
 
 export interface WorkflowsExecutionEnginePluginStartDeps {
+  security?: SecurityPluginStart;
   taskManager: TaskManagerStartContract;
   actions: ActionsPluginStartContract;
   cloud: CloudStart;
