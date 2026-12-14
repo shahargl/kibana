@@ -20,10 +20,12 @@ import { useMemoCss } from '@kbn/css-utils/public/use_memo_css';
 import { i18n } from '@kbn/i18n';
 import {
   getFormTriggerId,
+  getRunAsServiceAccountId,
   isFormTrigger,
   WORKFLOWS_EXPERIMENTAL_FEATURES_SETTING_ID,
 } from '@kbn/workflows';
 import { useWorkflowsCapabilities } from '@kbn/workflows-ui';
+import { useRunAsBadges } from './use_run_as_badges';
 import { useTriggerQuotaBadges } from './use_trigger_quota_badges';
 import { WorkflowAccessControlModal } from './workflow_access_control_modal';
 import { WorkflowSettingsFlyout } from './workflow_settings_flyout';
@@ -62,6 +64,10 @@ import {
   type WorkflowDetailRouteState,
 } from '../../../shared/utils/workflow_navigation';
 import { triggerSchemas } from '../../../trigger_schemas';
+import {
+  accessAndRunAsTitle,
+  RunAsPanel,
+} from '../../../widgets/workflow_yaml_editor/ui/service_accounts/run_as_panel';
 
 const executionsTabReadExecutionDisabledTooltip = i18n.translate(
   'workflows.workflowDetailHeader.executionsTabReadExecutionDisabledTooltip',
@@ -135,7 +141,8 @@ export const WorkflowDetailHeader = React.memo(
     onOpenExecutionList,
   }: WorkflowDetailHeaderProps) => {
     const { id: workflowId } = useParams<{ id?: string }>();
-    const { application } = useKibana().services;
+    const { application, workflowsManagement } = useKibana().services;
+    const modesEnabled = workflowsManagement?.runAsModesEnabled === true;
     const back = useWorkflowDetailHeaderBack();
     const styles = useMemoCss(componentStyles);
     const [isAccessOpen, setIsAccessOpen] = useState(false);
@@ -210,6 +217,10 @@ export const WorkflowDetailHeader = React.memo(
     const { confirmDisable, confirmModal: disableConfirmModal } = useDisableWorkflowsConfirmation();
     const saveYaml = useSaveYamlWithConfirmation(confirmDisable);
     const isSaving = useSelector(selectIsSaveInProgress);
+    const runAsBadges = useRunAsBadges(
+      modesEnabled && !isManagedWorkflow,
+      canUpdateWorkflow && !isSaving && !isLoading
+    );
     const handleSaveWorkflow = useCallback(() => {
       saveYaml();
     }, [saveYaml]);
@@ -426,7 +437,7 @@ export const WorkflowDetailHeader = React.memo(
     );
 
     const badges = useMemo<AppHeaderBadge[]>(() => {
-      const result: AppHeaderBadge[] = [];
+      const result: AppHeaderBadge[] = [...runAsBadges];
 
       result.push({
         label: settingsAriaLabel,
@@ -517,6 +528,7 @@ export const WorkflowDetailHeader = React.memo(
       return result;
     }, [
       quotaBadges,
+      runAsBadges,
       formShareStatus,
       settingsAriaLabel,
       openSettings,
@@ -589,6 +601,14 @@ export const WorkflowDetailHeader = React.memo(
     ]);
 
     const share = useMemo(() => {
+      if (modesEnabled && !isManagedWorkflow) {
+        return {
+          label: accessAndRunAsTitle,
+          onClick: () => setIsAccessOpen(true),
+          isDisabled:
+            !canSaveWorkflow || !isYamlSynced || isViewingExecution || isSaving || isLoading,
+        };
+      }
       if (!workflowId || isManagedWorkflow) return undefined;
       return {
         label: i18n.translate('workflows.access.buttonLabel', { defaultMessage: 'Access control' }),
@@ -608,7 +628,18 @@ export const WorkflowDetailHeader = React.memo(
             }
           : undefined,
       };
-    }, [canManageAccess, isManagedWorkflow, workflow?.permissions?.manage, workflowId]);
+    }, [
+      modesEnabled,
+      canSaveWorkflow,
+      isYamlSynced,
+      isViewingExecution,
+      isSaving,
+      isLoading,
+      canManageAccess,
+      isManagedWorkflow,
+      workflow?.permissions?.manage,
+      workflowId,
+    ]);
 
     return (
       <>
@@ -628,14 +659,19 @@ export const WorkflowDetailHeader = React.memo(
           onClose={closeSettings}
           readOnly={isSettingsReadOnly}
         />
-        {isAccessOpen && workflow && (
+        {isAccessOpen && modesEnabled && <RunAsPanel onClose={() => setIsAccessOpen(false)} />}
+        {isAccessOpen && !modesEnabled && workflow && (
           <WorkflowAccessControlModal workflow={workflow} onClose={() => setIsAccessOpen(false)} />
         )}
         {isFormShareOpen && workflowId && savedFormTrigger && (
           <WorkflowFormShareModal
             workflowId={workflowId}
             formId={getFormTriggerId(savedFormTrigger)}
-            serviceAccountId={workflow?.definition?.settings?.run_as}
+            serviceAccountId={
+              modesEnabled
+                ? getRunAsServiceAccountId(workflow?.definition?.settings)
+                : workflow?.definition?.settings?.run_as
+            }
             onClose={() => setIsFormShareOpen(false)}
           />
         )}
