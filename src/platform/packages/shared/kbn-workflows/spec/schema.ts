@@ -1728,15 +1728,18 @@ export const WorkflowStepTokenUsageSchema = WorkflowTokenUsageSchema.extend({
     .describe('Id of the LLM connector the step resolved to, when reported by the model.'),
 });
 
-export const WorkflowServiceAccountIdentitySchema = lazySchema(() => z.object({
-  type: z.literal('service_account'),
-  id: z.string().max(1024),
-  inheritedFrom: z
-    .object({
-      workloadId: z.string().max(1024),
-    })
-    .optional(),
-}));
+export const WorkflowServiceAccountIdentitySchema = lazySchema(() =>
+  z.object({
+    type: z.literal('service_account'),
+    id: z.string().max(1024).describe('ID of the service account used by this run.'),
+    inheritedFrom: z
+      .object({
+        workloadId: z.string().max(1024),
+      })
+      .optional()
+      .describe('Parent workload that supplied the service account, if inherited.'),
+  })
+);
 export type WorkflowServiceAccountIdentity = z.infer<typeof WorkflowServiceAccountIdentitySchema>;
 
 /**
@@ -1744,24 +1747,29 @@ export type WorkflowServiceAccountIdentity = z.infer<typeof WorkflowServiceAccou
  * starts their own workflow. `activationId` is the Owner activation the run started under, so its
  * leftovers can be matched to it.
  */
-export const WorkflowUserIdentitySchema = lazySchema(() => z.object({
-  type: z.literal('user'),
-  mode: z.enum(['owner', 'initiator']),
-  username: z.string().max(1024),
-  realm: z.string().max(1024),
-  profileUid: z.string().max(1024).optional(),
-  activationId: z.string().max(1024).optional(),
-}));
+export const WorkflowUserIdentitySchema = lazySchema(() =>
+  z.object({
+    type: z.literal('user'),
+    mode: z.enum(['owner', 'initiator']).describe('Whether the run used the owner or initiator.'),
+    username: z.string().max(1024).describe('Username of the user whose permissions the run used.'),
+    realm: z.string().max(1024).describe('Authentication realm of the run identity.'),
+    profileUid: z
+      .string()
+      .max(1024)
+      .optional()
+      .describe('Profile UID of the run identity, if available.'),
+    activationId: z.string().max(1024).optional(),
+  })
+);
 export type WorkflowUserIdentity = z.infer<typeof WorkflowUserIdentitySchema>;
 
 /**
  * The identity an execution runs as. Absent when the workflow has no `settings.run_as`, which
  * runs as whoever started it.
  */
-export const WorkflowEffectiveIdentitySchema = lazySchema(() => z.discriminatedUnion('type', [
-  WorkflowServiceAccountIdentitySchema,
-  WorkflowUserIdentitySchema,
-]));
+export const WorkflowEffectiveIdentitySchema = lazySchema(() =>
+  z.discriminatedUnion('type', [WorkflowServiceAccountIdentitySchema, WorkflowUserIdentitySchema])
+);
 export type WorkflowEffectiveIdentity = z.infer<typeof WorkflowEffectiveIdentitySchema>;
 
 /** The service account identity of an execution, or `undefined` when it runs as a user. */
@@ -1770,16 +1778,26 @@ export const asServiceAccountIdentity = (
 ): WorkflowServiceAccountIdentity | undefined =>
   identity?.type === 'service_account' ? identity : undefined;
 
-export const WorkflowExecutionContextSchema = z.object({
-  id: z.string(),
-  isTestRun: z.boolean(),
-  startedAt: z.date(),
-  url: z.string(),
-  executedBy: z.string().optional(),
-  effectiveIdentity: WorkflowEffectiveIdentitySchema.optional(),
-  triggeredBy: z.string().optional(),
-  usage: WorkflowTokenUsageSchema.optional(),
-});
+export const WorkflowExecutionContextSchema = lazySchema(() =>
+  z.object({
+    id: z.string(),
+    isTestRun: z.boolean(),
+    startedAt: z.date(),
+    url: z.string(),
+    executedBy: z
+      .string()
+      .optional()
+      .describe('Starter identifier. Check triggeredBy for a schedule without a user.'),
+    effectiveIdentity: WorkflowEffectiveIdentitySchema.optional().describe(
+      'Recorded run identity. Check type for user or service_account before reading variant fields.'
+    ),
+    triggeredBy: z
+      .string()
+      .optional()
+      .describe('Trigger that started the run, such as manual or scheduled.'),
+    usage: WorkflowTokenUsageSchema.optional(),
+  })
+);
 export type WorkflowExecutionContext = z.infer<typeof WorkflowExecutionContextSchema>;
 
 export const WorkflowDataContextSchema = z.object({
