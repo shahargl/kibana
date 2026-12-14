@@ -77,6 +77,9 @@ export class WorkflowsPlugin implements Plugin<
     const ownerCredentials = plugins.taskManager
       ? registerOwnerCredentialOwner(plugins.taskManager)
       : undefined;
+    if (ownerCredentials) {
+      plugins.workflowsExecutionEngine?.registerOwnerCredentialClient(ownerCredentials);
+    }
     registerLibraryEventTypes(core.analytics);
     if (plugins.usageCollection) {
       registerLibraryUsageCollector({

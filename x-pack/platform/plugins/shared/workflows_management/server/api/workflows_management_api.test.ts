@@ -149,6 +149,7 @@ describe('WorkflowsManagementApi', () => {
       releaseHitlStepClaim: jest.fn(),
       getWaitingStepExecutionId: jest.fn(),
       getWorkflowsExecutionEngine: () => mockWorkflowsExecutionEngine,
+      runAsModesEnabled: false,
     } as any;
 
     api = new WorkflowsManagementApi(mockWorkflowsService, true, logger);
@@ -1184,6 +1185,67 @@ steps:
     });
 
     describe('when testing with workflowId parameter', () => {
+      describe('Run as owner', () => {
+        const definition = {
+          version: '1',
+          name: 'Saved workflow',
+          enabled: true,
+          triggers: [],
+          steps: [],
+          settings: { run_as: 'owner' },
+        } as const;
+        const yaml = `${mockWorkflowYaml}\nsettings:\n  run_as: owner`;
+        const params = {
+          workflowId: mockWorkflowDetailDto.id,
+          inputs,
+          spaceId,
+        };
+        beforeEach(() => {
+          Object.assign(mockWorkflowsService, { runAsModesEnabled: true });
+          const saved = { ...definition, triggers: [], steps: [] };
+          mockWorkflowsService.getWorkflow.mockResolvedValue({
+            ...mockWorkflowDetailDto,
+            yaml,
+            definition: saved,
+          });
+          mockWorkflowsService.validateWorkflow.mockResolvedValue({
+            valid: true,
+            diagnostics: [],
+            parsedWorkflow: { ...saved, name: 'Parsed workflow' },
+          });
+        });
+
+        it.each([undefined, yaml])(
+          'executes the stored definition for saved YAML: %s',
+          async (workflowYaml) => {
+            await api.testWorkflow({
+              ...params,
+              request: mockRequest,
+              workflowYaml,
+            });
+            expect(mockWorkflowsExecutionEngine.executeWorkflow).toHaveBeenCalledWith(
+              expect.objectContaining({
+                definition,
+                isTestRun: true,
+                isEphemeral: false,
+              }),
+              expect.anything(),
+              mockRequest
+            );
+          }
+        );
+
+        it.each([{ workflowYaml: `${yaml}\n# draft` }, { debug: { enabled: true } }])(
+          'refuses draft or debug overrides: %j',
+          async (overrides) => {
+            await expect(
+              api.testWorkflow({ ...params, request: mockRequest, ...overrides })
+            ).rejects.toThrow('latest saved workflow');
+            expect(mockWorkflowsExecutionEngine.executeWorkflow).not.toHaveBeenCalled();
+          }
+        );
+      });
+
       it.each([
         { workflowYaml: undefined, debug: undefined, permission: 'execute', isEphemeral: false },
         { workflowYaml: mockWorkflowYaml, debug: undefined, permission: 'edit', isEphemeral: true },

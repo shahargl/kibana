@@ -7,7 +7,10 @@
 
 import { httpServerMock } from '@kbn/core/server/mocks';
 import type { WorkflowExecutionEngineModel } from '@kbn/workflows';
-import { resolveRunRequest } from './resolve_run_request';
+import { withRunRequest } from './resolve_run_request';
+
+const resolveRunRequest = (args: Parameters<typeof withRunRequest>[0]) =>
+  withRunRequest(args, async (result) => result);
 
 const workflowWith = (runAs?: string): WorkflowExecutionEngineModel => ({
   id: 'workflow-1',
