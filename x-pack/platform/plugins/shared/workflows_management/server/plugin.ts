@@ -108,7 +108,8 @@ export class WorkflowsPlugin implements Plugin<
       plugins,
       this.logger,
       this.kibanaVersion,
-      this.pagesService
+      this.pagesService,
+      this.config.runAsModes.enabled
     );
     this.workflowsService = workflowsService;
 
