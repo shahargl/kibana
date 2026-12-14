@@ -501,7 +501,9 @@ describe('resumeWaitingWorkflowExecution', () => {
         );
 
         await expect(resumeExternally()).rejects.toThrow(
-          `Run as ${mode} isn't supported on this path yet.`
+          mode === 'initiator'
+            ? 'Choose Owner or a service account'
+            : `Run as ${mode} isn't supported on this path yet.`
         );
         expect(deps.internalResumeWorkflowExecution).not.toHaveBeenCalled();
         expect(deps.workflowExecutionRepository.updateWorkflowExecution).not.toHaveBeenCalled();

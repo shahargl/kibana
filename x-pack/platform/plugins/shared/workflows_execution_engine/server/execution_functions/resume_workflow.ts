@@ -18,13 +18,13 @@ import { isWorkflowGraphSetupError } from './workflow_graph_setup_error';
 import type { WorkflowsExecutionEngineConfig } from '../config';
 import { emitWorkflowExecutionFailedEventIfFailed } from '../lib/emit_workflow_execution_failed_event';
 import { emitWorkflowStartFailureEvent } from '../lib/emit_workflow_start_failure_event';
-import { getOwnerExecutionError, isOwnerRun } from '../lib/resolve_owner_request';
 import {
   assertInitiatorRequest,
   INITIATOR_CREDENTIAL_ERROR,
   isInitiatorRun,
-  withOwnerResumeRequest,
-} from '../lib/resolve_resume_request';
+} from '../lib/resolve_initiator_request';
+import { getOwnerExecutionError, isOwnerRun } from '../lib/resolve_owner_request';
+import { withOwnerResumeRequest } from '../lib/resolve_resume_request';
 import {
   getWorkflowIdentityFailure,
   toWorkflowIdentityTaskError,

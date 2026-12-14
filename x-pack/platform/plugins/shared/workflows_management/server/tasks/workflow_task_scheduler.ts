@@ -40,7 +40,11 @@ export const getScheduleBinding = (
   definitionHash: string,
   request: KibanaRequest
 ): ScheduleBinding => {
-  if (findRunAsMode(definition?.settings?.run_as ?? '') !== 'owner') {
+  const mode = findRunAsMode(definition?.settings?.run_as ?? '');
+  if (mode === 'initiator') {
+    throw new Error('Cannot schedule Run as initiator. Choose Owner or a service account.');
+  }
+  if (mode !== 'owner') {
     return { definitionHash, request };
   }
   if (!workflowUid || !activationId) {
