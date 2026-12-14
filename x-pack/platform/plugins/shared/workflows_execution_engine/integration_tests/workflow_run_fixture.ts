@@ -127,6 +127,7 @@ export class WorkflowRunFixture {
     executionId = 'fake_workflow_execution_id',
     effectiveIdentity,
     concurrencyGroupKey,
+    identity,
   }: {
     workflowYaml: string;
     inputs?: Record<string, unknown>;
@@ -146,6 +147,10 @@ export class WorkflowRunFixture {
     effectiveIdentity?: EsWorkflowExecution['effectiveIdentity'];
     /** The evaluated concurrency group the execution was admitted into. */
     concurrencyGroupKey?: string;
+    identity?: Pick<
+      EsWorkflowExecution,
+      'workflowUid' | 'effectiveIdentity' | 'admittedProfileUid' | 'executedBy'
+    >;
   }) {
     // clean up before running workflow
     this.cleanup();
@@ -157,6 +162,7 @@ export class WorkflowRunFixture {
       spaceId: this.spaceId,
       workflowId,
       isTestRun,
+      ...identity,
       workflowDefinition,
       context: {
         inputs,

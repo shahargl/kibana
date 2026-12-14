@@ -6,7 +6,7 @@
  */
 
 import type { KibanaRequest, Logger } from '@kbn/core/server';
-import { ExecutionStatus, isTerminalStatus } from '@kbn/workflows';
+import { ExecutionStatus, isTerminalStatus, WorkflowRepository } from '@kbn/workflows';
 import { completeStartFailureCleanup } from './complete_start_failure_cleanup';
 import {
   finalizeOrphanedCancellation,
@@ -18,6 +18,13 @@ import { isWorkflowGraphSetupError } from './workflow_graph_setup_error';
 import type { WorkflowsExecutionEngineConfig } from '../config';
 import { emitWorkflowExecutionFailedEventIfFailed } from '../lib/emit_workflow_execution_failed_event';
 import { emitWorkflowStartFailureEvent } from '../lib/emit_workflow_start_failure_event';
+import { getOwnerExecutionError, isOwnerRun } from '../lib/resolve_owner_request';
+import {
+  assertInitiatorRequest,
+  INITIATOR_CREDENTIAL_ERROR,
+  isInitiatorRun,
+  withOwnerResumeRequest,
+} from '../lib/resolve_resume_request';
 import {
   getWorkflowIdentityFailure,
   toWorkflowIdentityTaskError,
@@ -275,7 +282,32 @@ export const resumeWorkflow = async (
     return {};
   }
   let enteredExecution = false;
+  const ownerRun = isOwnerRun(execution);
+  const initiatorRun = isInitiatorRun(execution);
   try {
+    if (ownerRun) {
+      const { dependencies, spaceId, logger } = params;
+      const workflows = new WorkflowRepository({
+        esClient: dependencies.coreStart.elasticsearch.client.asInternalUser,
+        logger,
+      });
+      return await withOwnerResumeRequest(
+        execution,
+        spaceId,
+        workflows,
+        dependencies,
+        (runRequest) => {
+          enteredExecution = true;
+          return resumeWorkflowWithRequest({ ...params, fakeRequest: runRequest });
+        }
+      );
+    }
+    if (initiatorRun) {
+      const { dependencies, fakeRequest } = params;
+      await assertInitiatorRequest(execution, fakeRequest, dependencies.coreStart);
+      enteredExecution = true;
+      return await resumeWorkflowWithRequest(params);
+    }
     return await withWorkflowExecutionIdentity(
       params.dependencies.coreStart,
       execution,
@@ -286,14 +318,19 @@ export const resumeWorkflow = async (
       }
     );
   } catch (error) {
-    const executionError = !enteredExecution && getWorkflowIdentityFailure(execution, error);
+    if (enteredExecution) throw error;
+    const executionError = ownerRun
+      ? getOwnerExecutionError(error)
+      : initiatorRun
+        ? INITIATOR_CREDENTIAL_ERROR
+        : getWorkflowIdentityFailure(execution, error);
     if (executionError) {
       const failedExecution = await finalizeWorkflowStartFailure({
         ...params,
         error: executionError,
       });
       if (!failedExecution) throw toWorkflowIdentityTaskError(error);
-      if (failedExecution.status === ExecutionStatus.FAILED) {
+      if (!ownerRun && !initiatorRun && failedExecution.status === ExecutionStatus.FAILED) {
         await emitWorkflowStartFailureEvent({
           execution: failedExecution,
           request: params.fakeRequest,

@@ -68,8 +68,21 @@ export const isOwnerRun = (execution: EsWorkflowExecution): boolean =>
   !execution.isEphemeral &&
   !execution.stepId &&
   !execution.context?.debug &&
-  !execution.context?.contextOverride &&
-  execution.triggeredBy !== 'scheduled';
+  !execution.context?.contextOverride;
+
+export const getOwnerExecutionError = (error: unknown) => ({
+  type: 'OwnerExecutionError',
+  message: Boom.isBoom(error) ? error.message : 'Could not verify workflow owner access.',
+});
+
+export const getOwnerEffectiveIdentity = ({ owner, activationId }: OwnerCredentialParams) => ({
+  type: 'user' as const,
+  mode: 'owner' as const,
+  username: owner.username,
+  realm: owner.realm,
+  profileUid: owner.profile_uid,
+  activationId,
+});
 
 /** Checks the calling credential itself, not the user who originally started the parent. */
 export const assertParentCanExecute = async (
@@ -157,18 +170,6 @@ const assertCredentialValid = (result: OwnerCredentialCheckResult): KibanaReques
   throw errorForCredentialStatus(result.status);
 };
 
-const toOwnerIdentity = ({
-  owner,
-  activationId,
-}: OwnerCredentialParams): WorkflowEffectiveIdentity => ({
-  type: 'user',
-  mode: 'owner',
-  username: owner.username,
-  realm: owner.realm,
-  profileUid: owner.profile_uid,
-  activationId,
-});
-
 const verifyOwnerDeps = (dependencies: OwnerDependencies) => ({
   credentials: dependencies.ownerCredentials,
   elasticsearch: dependencies.coreStart.elasticsearch,
@@ -187,7 +188,7 @@ export const withOwnerRequest = async <T>(
   const params = currentActivation(workflow, spaceId, expected);
   const allowed = await checkProfiles(dependencies, spaceId, new Set([params.owner.profile_uid]));
   if (!allowed.has(params.owner.profile_uid)) throw accessDenied();
-  const effectiveIdentity = toOwnerIdentity(params);
+  const effectiveIdentity = getOwnerEffectiveIdentity(params);
   const result = await withVerifiedOwnerCredential(
     params,
     verifyOwnerDeps(dependencies),
@@ -253,7 +254,7 @@ export const withBulkOwnerRequests = async <T>(
       return openNext(index + 1);
     }
 
-    const effectiveIdentity = toOwnerIdentity(params);
+    const effectiveIdentity = getOwnerEffectiveIdentity(params);
     const result = await withVerifiedOwnerCredential(params, deps, (runRequest) => {
       resolved.set(workflow, { runRequest, effectiveIdentity });
       return openNext(index + 1);
