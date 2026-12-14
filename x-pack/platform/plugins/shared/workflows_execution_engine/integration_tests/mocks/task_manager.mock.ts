@@ -8,6 +8,7 @@
 import { SavedObjectsErrorHelpers } from '@kbn/core/server';
 import type {
   ConcreteTaskInstance,
+  ExecutionCredentialStoreContract,
   TaskManagerStartContract,
 } from '@kbn/task-manager-plugin/server';
 import type {
@@ -16,14 +17,24 @@ import type {
 } from '@kbn/task-manager-plugin/server/task';
 import { createPartialMock } from './create_partial_mock';
 
+type TaskManagerStartMock = Omit<jest.Mocked<TaskManagerStartContract>, 'credentials'> & {
+  credentials: jest.Mocked<ExecutionCredentialStoreContract>;
+};
+
 export class TaskManagerMock implements Partial<TaskManagerStartContract> {
-  public static create(): jest.Mocked<TaskManagerStartContract> {
-    return createPartialMock<TaskManagerStartContract>({
+  public static create(): TaskManagerStartMock {
+    return createPartialMock<TaskManagerStartMock>({
       schedule: jest.fn().mockImplementation(this.schedule),
       removeIfExists: jest.fn().mockResolvedValue(undefined),
       get: jest
         .fn()
         .mockRejectedValue(SavedObjectsErrorHelpers.createGenericNotFoundError('task', 'missing')),
+      credentials: {
+        create: jest.fn().mockResolvedValue(undefined),
+        replace: jest.fn().mockResolvedValue(undefined),
+        removeIfExists: jest.fn().mockResolvedValue(undefined),
+        getFakeRequest: jest.fn(),
+      },
     });
   }
 

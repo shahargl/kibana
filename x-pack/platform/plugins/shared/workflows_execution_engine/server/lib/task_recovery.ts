@@ -13,6 +13,8 @@ import {
   MISSING_EXECUTION_IDENTITY_ERROR_TYPE,
   MISSING_EXECUTION_IDENTITY_MESSAGE,
 } from './execution_identity';
+import { isOwnerRun } from './resolve_owner_request';
+import { INITIATOR_CREDENTIAL_ERROR, isInitiatorRun } from './resolve_resume_request';
 import { getUnsupportedRunAsError } from './unsupported_run_as_mode';
 import { WorkflowExecutionStorageStoppedError } from '../repositories/data_access_layer/implementations/workflow_execution_storage_stopped_error';
 import type { StepExecutionRepository } from '../repositories/step_execution_repository';
@@ -240,6 +242,7 @@ export async function markExecutionFailedTaskRecovery(
       | typeof TASK_RECOVERY_ERROR_TYPE
       | 'TaskAttemptsExhaustedError'
       | 'UnsupportedRunAsModeError'
+      | typeof INITIATOR_CREDENTIAL_ERROR.type
       | typeof MISSING_EXECUTION_IDENTITY_ERROR_TYPE;
   },
   options: { refresh?: boolean | 'wait_for' } = {},
@@ -425,13 +428,18 @@ export async function failExecutionMissingIdentity(params: {
       return;
     }
 
-    const error = getUnsupportedRunAsError(
-      execution.workflowDefinition?.settings,
-      execution.effectiveIdentity
-    ) ?? {
+    const missing = {
       type: MISSING_EXECUTION_IDENTITY_ERROR_TYPE,
       message: MISSING_EXECUTION_IDENTITY_MESSAGE,
-    };
+    } as const;
+    const error = isInitiatorRun(execution)
+      ? INITIATOR_CREDENTIAL_ERROR
+      : isOwnerRun(execution)
+        ? missing
+        : (getUnsupportedRunAsError(
+            execution.workflowDefinition?.settings,
+            execution.effectiveIdentity
+          ) ?? missing);
     await markExecutionFailedTaskRecovery(
       workflowExecutionRepository,
       stepExecutionRepository,

@@ -126,6 +126,7 @@ export class WorkflowRunFixture {
     triggeredBy = 'system',
     executionId = 'fake_workflow_execution_id',
     effectiveIdentity,
+    identity,
   }: {
     workflowYaml: string;
     inputs?: Record<string, unknown>;
@@ -143,6 +144,10 @@ export class WorkflowRunFixture {
     executionId?: string;
     /** The identity the execution runs as, which templates read as `execution.effectiveIdentity`. */
     effectiveIdentity?: EsWorkflowExecution['effectiveIdentity'];
+    identity?: Pick<
+      EsWorkflowExecution,
+      'workflowUid' | 'effectiveIdentity' | 'admittedProfileUid' | 'executedBy'
+    >;
   }) {
     // clean up before running workflow
     this.cleanup();
@@ -154,6 +159,7 @@ export class WorkflowRunFixture {
       spaceId: this.spaceId,
       workflowId,
       isTestRun,
+      ...identity,
       workflowDefinition,
       context: {
         inputs,
