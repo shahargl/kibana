@@ -22,6 +22,7 @@ import { resumeWorkflow } from './resume_workflow';
 import { runWorkflow } from './run_workflow';
 import { setupDependencies } from './setup_dependencies';
 import { drainConcurrencyQueueSlots } from '../concurrency/concurrency_queue_drainer';
+import { UNSUPPORTED_INITIATOR } from '../lib/unsupported_run_as_mode';
 import { isWorkflowIdentityTaskError } from '../lib/workflow_identity_task_error';
 import { WorkflowsMeteringService } from '../metering';
 import { workflowsExecutionEngineMock } from '../mocks';
@@ -37,7 +38,7 @@ import { WorkflowExecutionRepository } from '../repositories/workflow_execution_
 jest.mock('./setup_dependencies');
 jest.mock('../concurrency/concurrency_queue_drainer');
 
-const setup = () => {
+const setup = (overrides: Partial<EsWorkflowExecution> = {}) => {
   const dependencies = mockContextDependencies();
   const accounts = dependencies.coreStart.security.serviceAccounts;
   jest.spyOn(accounts, 'isEnabled').mockReturnValue(true);
@@ -68,6 +69,7 @@ const setup = () => {
       steps: [],
       settings: { run_as: 'account-a', concurrency: { strategy: 'queue', max: 1 } },
     },
+    ...overrides,
   };
   let seqNo = 1;
   const dataClient = createMockWorkflowDataClient();
@@ -139,6 +141,56 @@ describe.each([
     jest.clearAllMocks();
     jest.mocked(drainConcurrencyQueueSlots).mockReset();
   });
+
+  it.each(['owner', 'initiator'] as const)(
+    'fails closed on a persisted %s identity even with a service account in the definition',
+    async (mode) => {
+      const { params, accounts } = setup({
+        effectiveIdentity: { type: 'user', mode, username: 'alice', realm: 'native' },
+      });
+      const message =
+        mode === 'initiator'
+          ? UNSUPPORTED_INITIATOR
+          : `Run as ${mode} isn't supported on this path yet.`;
+      await expect(execute(params)).rejects.toThrow(message);
+      expect(accounts.withScopedRequestForWorkload).not.toHaveBeenCalled();
+      expect(setupDependencies).not.toHaveBeenCalled();
+      expect(
+        await params.workflowExecutionRepository.getWorkflowExecutionById('child', 'default')
+      ).toMatchObject({
+        status: ExecutionStatus.FAILED,
+        error: { type: 'UnsupportedRunAsModeError', message },
+      });
+      expect(params.internalResumeWorkflowExecution).toHaveBeenCalledWith(
+        'parent',
+        'default',
+        undefined
+      );
+    }
+  );
+
+  it.each(['owner', 'initiator'])(
+    'refuses a %s snapshot without a recorded identity instead of using the task request',
+    async (mode) => {
+      const { params, accounts } = setup({
+        workflowDefinition: {
+          version: '1',
+          name: 'Queued workflow',
+          enabled: true,
+          triggers: [],
+          steps: [],
+          settings: { run_as: ` ${mode.toUpperCase()} ` },
+        },
+      });
+      await expect(execute(params)).rejects.toThrow(
+        mode === 'initiator'
+          ? UNSUPPORTED_INITIATOR
+          : `Run as ${mode} isn't supported on this path yet.`
+      );
+      expect(accounts.withScopedRequestForWorkload).not.toHaveBeenCalled();
+      expect(setupDependencies).not.toHaveBeenCalled();
+    }
+  );
 
   it('finalizes the execution and immediately wakes its parent, drains the queue and reports metering', async () => {
     const { params } = setup();
@@ -539,7 +591,7 @@ describe.each([
           enabled: true,
           triggers: [{ type: 'manual' }],
           steps: [],
-          settings: { run_as: mode, concurrency: { strategy: 'queue', max: 1 } },
+          settings: { run_as: 'kibana/account-a', concurrency: { strategy: 'queue', max: 1 } },
         },
         effectiveIdentity: {
           type: 'user',
@@ -556,11 +608,15 @@ describe.each([
         caught = error;
       }
 
+      const expectedMessage =
+        mode === 'initiator'
+          ? UNSUPPORTED_INITIATOR
+          : `Run as ${mode} isn't supported on this path yet.`;
       expect(caught).toBeInstanceOf(Error);
       if (!(caught instanceof Error)) {
         throw new Error('Expected run/resume to reject with an Error');
       }
-      expect(caught.message).toContain(`run_as mode "${mode}"`);
+      expect(caught.message).toContain(expectedMessage);
       expect(getErrorSource(caught)).toBe(TaskErrorSource.USER);
       expect(isWorkflowIdentityTaskError(caught)).toBe(true);
       expect(accounts.withScopedRequestForWorkload).not.toHaveBeenCalled();
@@ -573,7 +629,7 @@ describe.each([
       expect(updated?.status).toBe(ExecutionStatus.FAILED);
       expect(updated?.error).toMatchObject({
         type: 'UnsupportedRunAsModeError',
-        message: expect.stringContaining(`run_as mode "${mode}"`),
+        message: expect.stringContaining(expectedMessage),
       });
       expect(drainConcurrencyQueueSlots).toHaveBeenCalledTimes(1);
     }
