@@ -26,6 +26,7 @@ import { TaskPriority, throwUnrecoverableError } from '@kbn/task-manager-plugin/
 import {
   asServiceAccountIdentity,
   ExecutionStatus,
+  getRunAsServiceAccountId,
   isTerminalStatus,
   isWorkflowStepTriggered,
   toWorkflowExecutionEngineModel,
@@ -92,6 +93,7 @@ import {
   resolveInterruptedWorkflowRunTask,
 } from './lib/task_recovery';
 import { WorkflowExecutionTelemetryClient } from './lib/telemetry/workflow_execution_telemetry_client';
+import { assertRunAsSupported } from './lib/unsupported_run_as_mode';
 import { validateWorkflowInputs } from './lib/validate_workflow_inputs';
 import { isWorkflowIdentityTaskError } from './lib/workflow_identity_task_error';
 import {
@@ -1051,27 +1053,6 @@ export class WorkflowsExecutionEnginePlugin implements Plugin<
             triggerType: string;
             definitionHash?: string;
           };
-          if (!fakeRequest) {
-            this.logger.warn(
-              `Cannot execute scheduled workflow ${workflowId} in space ${spaceId}: ${MISSING_EXECUTION_IDENTITY_MESSAGE}`
-            );
-            return {
-              run: async () => {
-                stampWorkflowTaskRunEventFields(setCustomTaskRunEventFields, {
-                  workflow_id: workflowId,
-                  space_id: spaceId,
-                  outcome: 'failed',
-                });
-              },
-              cancel: async () => {
-                stampWorkflowTaskRunEventFields(setCustomTaskRunEventFields, {
-                  workflow_id: workflowId,
-                  space_id: spaceId,
-                  outcome: 'cancelled',
-                });
-              },
-            };
-          }
           const taskAbortController = createWorkflowTaskAbortController(signal);
           return {
             run: async () => {
@@ -1130,6 +1111,19 @@ export class WorkflowsExecutionEnginePlugin implements Plugin<
                 const workflow = await workflowRepository.getWorkflow(workflowId, spaceId, {
                   includeGlobal: true,
                 });
+                if (!fakeRequest) {
+                  // A keyless schedule from a newer node must still name the unsupported mode.
+                  assertRunAsSupported(workflow?.definition?.settings);
+                  logger.warn(
+                    `Cannot execute scheduled workflow ${workflowId} in space ${spaceId}: ${MISSING_EXECUTION_IDENTITY_MESSAGE}`
+                  );
+                  stampWorkflowTaskRunEventFields(setCustomTaskRunEventFields, {
+                    workflow_id: workflowId,
+                    space_id: spaceId,
+                    outcome: 'failed',
+                  });
+                  return;
+                }
                 if (!workflow) {
                   // Keep this as error for a while to ensure that such message appears only once per workflow
                   logger.error(
@@ -1197,6 +1191,11 @@ export class WorkflowsExecutionEnginePlugin implements Plugin<
                     state: taskInstance.state,
                   };
                 }
+                const workflowModel = toWorkflowExecutionEngineModel(workflow);
+                const { effectiveIdentity, runRequest } = await resolveRunRequest({
+                  starterRequest: fakeRequest,
+                  workflow: workflowModel,
+                });
                 const { allowed, profileId: admittedProfileUid } = await resolveWorkflowAccess(
                   workflow,
                   fakeRequest,
@@ -1280,11 +1279,6 @@ export class WorkflowsExecutionEnginePlugin implements Plugin<
                 );
                 span?.end();
 
-                const workflowModel = toWorkflowExecutionEngineModel(workflow);
-                const { effectiveIdentity, runRequest } = await resolveRunRequest({
-                  starterRequest: fakeRequest,
-                  workflow: workflowModel,
-                });
                 const workflowExecution = buildWorkflowExecutionDocument({
                   workflow: workflowModel,
                   effectiveIdentity,
@@ -1594,11 +1588,12 @@ export class WorkflowsExecutionEnginePlugin implements Plugin<
       workflow: WorkflowExecutionEngineModel,
       spaceId: string
     ): Promise<void> => {
-      const serviceAccountId = workflow.definition?.settings?.run_as;
+      const serviceAccountId = getRunAsServiceAccountId(workflow.definition?.settings);
       if (serviceAccountId) {
         if (!coreStart.security.serviceAccounts.isEnabled())
           throw Boom.forbidden('Service account execution is disabled.');
         const saved = await workflowRepository.getWorkflow(workflow.id, spaceId);
+        assertRunAsSupported(saved?.definition?.settings);
         if (!saved || !isEqual(saved.definition, workflow.definition)) {
           throw Boom.badRequest(
             'Service accounts require the latest saved version of the workflow; inline or unsaved YAML cannot run as a service account.'
@@ -1641,12 +1636,29 @@ export class WorkflowsExecutionEnginePlugin implements Plugin<
       });
     };
 
+    // A draft or a stale caller model can omit the saved mode.
+    const assertStoredRunAsSupported = async (
+      workflowId: string,
+      spaceId: string
+    ): Promise<void> => {
+      const stored = await workflowRepository.getWorkflow(workflowId, spaceId, {
+        includeGlobal: true,
+      });
+      assertRunAsSupported(stored?.definition?.settings);
+    };
+
     const ensureExecutionAccess = async (
       workflow: WorkflowExecutionEngineModel,
       spaceId: string,
       request: KibanaRequest
     ): Promise<{ current: EsWorkflow | null; admittedProfileUid?: string }> => {
-      if (workflow.isEphemeral) return { current: null };
+      if (workflow.isEphemeral) {
+        if (workflow.isTestRun) {
+          assertRunAsSupported(workflow.definition?.settings);
+          await assertStoredRunAsSupported(workflow.id, spaceId);
+        }
+        return { current: null };
+      }
       const current = await workflowRepository.getWorkflow(workflow.id, spaceId, {
         includeGlobal: true,
         includeDeleted: true,
@@ -1685,6 +1697,7 @@ export class WorkflowsExecutionEnginePlugin implements Plugin<
         starterRequest
       );
       await ensureWorkflowEnabled(workflow, spaceId);
+      assertRunAsSupported(storedWorkflow?.definition?.settings);
       const workflowForExecution = storedWorkflow
         ? workflowWithStoredUid(workflow, storedWorkflow.workflowUid)
         : workflow;
@@ -1959,13 +1972,15 @@ export class WorkflowsExecutionEnginePlugin implements Plugin<
       workflow,
       context
     ) => {
-      const serviceAccountId = workflow.definition?.settings?.run_as;
+      assertRunAsSupported(workflow.definition?.settings);
+      const serviceAccountId = getRunAsServiceAccountId(workflow.definition?.settings);
       if (!serviceAccountId) {
         throw Boom.forbidden('This run needs a workflow bound to a service account.');
       }
       if (!coreStart.security.serviceAccounts.isEnabled()) {
         throw Boom.forbidden('Service account execution is disabled.');
       }
+      await assertStoredRunAsSupported(workflow.id, context.spaceId);
       // There is no caller. The service account creates the execution, and the scheduled task
       // runs as it. The minted request is a fake request, so force scheduling: never run inline.
       return coreStart.security.serviceAccounts.withScopedRequestForWorkload(
@@ -2084,6 +2099,7 @@ export class WorkflowsExecutionEnginePlugin implements Plugin<
         workflowExecution: Partial<EsWorkflowExecution>;
       }
       const prepared: PreparedItem[] = [];
+      const storedModeChecks = new Map<string, Promise<void>>();
 
       for (let idx = 0; idx < items.length; idx++) {
         const item = items[idx];
@@ -2121,6 +2137,15 @@ export class WorkflowsExecutionEnginePlugin implements Plugin<
             starterRequest: request,
             workflow: workflowForExecution,
           });
+          // The batched ACL lookup omits settings. Bound runs already re-read the saved
+          // definition; for the rest check it once per workflow, not once per alert.
+          if (!effectiveIdentity && (!item.workflow.isEphemeral || item.workflow.isTestRun)) {
+            const key = `${spaceId}:${item.workflow.id}`;
+            const check =
+              storedModeChecks.get(key) ?? assertStoredRunAsSupported(item.workflow.id, spaceId);
+            storedModeChecks.set(key, check);
+            await check;
+          }
           const workflowExecution = await buildExecutionDocument({
             workflow: workflowForExecution,
             effectiveIdentity,
@@ -2361,13 +2386,18 @@ export class WorkflowsExecutionEnginePlugin implements Plugin<
       request
     ) => {
       await checkLicense(plugins.licensing);
-      if (workflow.definition?.settings?.run_as) {
+      const { effectiveIdentity, runRequest } = await resolveRunRequest({
+        starterRequest: request,
+        workflow,
+      });
+      if (getRunAsServiceAccountId(workflow.definition?.settings)) {
         throw Boom.badRequest(
           'Service-account step tests could bypass the saved workflow control flow. Run the complete latest saved workflow instead.'
         );
       }
 
       const spaceId = workflow.spaceId || 'default';
+      await assertStoredRunAsSupported(workflow.id, spaceId);
       await ensureWorkflowEnabled(workflow, spaceId);
       const context: Record<string, unknown> = {
         ...(executionContext ?? {}),
@@ -2380,10 +2410,6 @@ export class WorkflowsExecutionEnginePlugin implements Plugin<
         coreStart.security,
         coreStart.elasticsearch.client
       );
-      const { effectiveIdentity, runRequest } = await resolveRunRequest({
-        starterRequest: request,
-        workflow,
-      });
       const workflowExecution = await buildExecutionDocument({
         workflow,
         effectiveIdentity,

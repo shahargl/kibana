@@ -15,6 +15,7 @@ import {
 import { hasWorkflowAccess } from './lib/has_workflow_access';
 import {
   ensureWorkflowCallerAvailable,
+  getExecutionTaskRunAs,
   getServiceAccountCallerTaskRunAs,
   getWorkflowOriginalRequest,
   getWorkflowTaskRunAs,
@@ -98,6 +99,32 @@ describe('workflow service account execution', () => {
       serviceAccountId: 'agent-account',
       variant: 'uiam' as const,
     };
+
+    it.each(['owner', 'initiator'] as const)(
+      'does not mint a task binding for a persisted %s run',
+      (mode) => {
+        expect(getExecutionTaskRunAs(execution(mode))).toBeUndefined();
+        expect(
+          getExecutionTaskRunAs({
+            ...execution('kibana/runner'),
+            effectiveIdentity: { type: 'user', mode, username: 'alice', realm: 'native' },
+          })
+        ).toBeUndefined();
+        expect(
+          getExecutionTaskRunAs({
+            ...execution(),
+            effectiveIdentity: {
+              type: 'service_account',
+              id: ` ${mode.toUpperCase()} `,
+              inheritedFrom: { workloadId: 'parent-workflow' },
+            },
+          })
+        ).toBeUndefined();
+        expect(getExecutionTaskRunAs(execution(`kibana/${mode}`))).toMatchObject({
+          expectedServiceAccountId: `kibana/${mode}`,
+        });
+      }
+    );
 
     it('runs a bound execution started by a service account as the workflow binding', () => {
       const core = { ...coreMock.createStart(), security: securityServiceMock.createStart() };

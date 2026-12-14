@@ -6,7 +6,9 @@
  */
 
 import type { KibanaRequest } from '@kbn/core/server';
+import { getRunAsServiceAccountId } from '@kbn/workflows';
 import type { WorkflowEffectiveIdentity, WorkflowExecutionEngineModel } from '@kbn/workflows';
+import { assertRunAsSupported } from './unsupported_run_as_mode';
 
 export interface RunRequests {
   /** Who started the run. The access check, `executedBy` and the inline or task choice use it. */
@@ -27,7 +29,9 @@ export const resolveRunRequest = async ({
   workflow: WorkflowExecutionEngineModel;
   inheritedIdentity?: WorkflowEffectiveIdentity;
 }): Promise<RunRequests> => {
-  const serviceAccountId = workflow.definition?.settings?.run_as;
+  const settings = workflow.definition?.settings;
+  assertRunAsSupported(settings, inheritedIdentity);
+  const serviceAccountId = getRunAsServiceAccountId(settings);
   const effectiveIdentity: WorkflowEffectiveIdentity | undefined =
     inheritedIdentity ??
     (serviceAccountId ? { type: 'service_account', id: serviceAccountId } : undefined);

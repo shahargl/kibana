@@ -23,14 +23,14 @@ import type { WorkflowsExecutionEngineConfig } from '../config';
 import { emitWorkflowExecutionFailedEventIfFailed } from '../lib/emit_workflow_execution_failed_event';
 import { emitWorkflowIdentityFailureEvent } from '../lib/emit_workflow_identity_failure_event';
 import { hasExecutionAccess } from '../lib/has_workflow_access';
-import { toWorkflowIdentityTaskError } from '../lib/workflow_identity_task_error';
+import {
+  getWorkflowIdentityFailure,
+  toWorkflowIdentityTaskError,
+} from '../lib/workflow_identity_task_error';
 import type { WorkflowsMeteringService } from '../metering';
 import type { StepExecutionRepository } from '../repositories/step_execution_repository';
 import type { WorkflowExecutionRepository } from '../repositories/workflow_execution_repository';
-import {
-  getExecutionServiceAccountId,
-  withWorkflowExecutionIdentity,
-} from '../service_account_execution';
+import { withWorkflowExecutionIdentity } from '../service_account_execution';
 import { publishFinishedWorkflowExecution } from '../topics/publish_finished_workflow_execution';
 import type {
   InternalResumeWorkflowExecution,
@@ -327,11 +327,8 @@ export const runWorkflow = async (
       }
     );
   } catch (error) {
-    if (!enteredExecution && getExecutionServiceAccountId(execution)) {
-      const executionError = {
-        type: 'ServiceAccountExecutionError',
-        message: error instanceof Error ? error.message : String(error),
-      };
+    const executionError = !enteredExecution && getWorkflowIdentityFailure(execution, error);
+    if (executionError) {
       const failedExecution = await finalizeWorkflowIdentityFailure({
         ...params,
         error: executionError,
