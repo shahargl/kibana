@@ -25,6 +25,11 @@ import { emitWorkflowExecutionFailedEventIfFailed } from '../lib/emit_workflow_e
 import { emitWorkflowStartFailureEvent } from '../lib/emit_workflow_start_failure_event';
 import { hasExecutionAccess } from '../lib/has_workflow_access';
 import {
+  assertInitiatorRequest,
+  INITIATOR_CREDENTIAL_ERROR,
+  isInitiatorRun,
+} from '../lib/resolve_initiator_request';
+import {
   assertOwnerRunCurrent,
   getOwnerExecutionError,
   isOwnerRun,
@@ -352,7 +357,13 @@ export const runWorkflow = async (
   }
   let enteredExecution = false;
   const ownerRun = isOwnerRun(execution);
+  const initiatorRun = isInitiatorRun(execution);
   try {
+    if (initiatorRun) {
+      await assertInitiatorRequest(execution, params.fakeRequest, params.dependencies.coreStart);
+      enteredExecution = true;
+      return await runWorkflowWithRequest(params);
+    }
     if (ownerRun) {
       const { dependencies, logger, spaceId, fakeRequest } = params;
       const current = await new WorkflowRepository({
@@ -379,16 +390,19 @@ export const runWorkflow = async (
       }
     );
   } catch (error) {
-    const executionError =
-      !enteredExecution &&
-      (ownerRun ? getOwnerExecutionError(error) : getWorkflowIdentityFailure(execution, error));
+    if (enteredExecution) throw error;
+    const executionError = ownerRun
+      ? getOwnerExecutionError(error)
+      : initiatorRun
+        ? INITIATOR_CREDENTIAL_ERROR
+        : getWorkflowIdentityFailure(execution, error);
     if (executionError) {
       const failedExecution = await finalizeWorkflowStartFailure({
         ...params,
         error: executionError,
       });
       if (!failedExecution) throw toWorkflowIdentityTaskError(error);
-      if (!ownerRun && failedExecution.status === ExecutionStatus.FAILED) {
+      if (!ownerRun && !initiatorRun && failedExecution.status === ExecutionStatus.FAILED) {
         await emitWorkflowStartFailureEvent({
           execution: failedExecution,
           request: params.fakeRequest,

@@ -10,13 +10,20 @@ import isEqual from 'lodash/isEqual';
 import type { KibanaRequest } from '@kbn/core/server';
 import { getRunAsServiceAccountId, isWorkflowStepTriggered } from '@kbn/workflows';
 import type { WorkflowEffectiveIdentity, WorkflowExecutionEngineModel } from '@kbn/workflows';
+import type { ResolvedExecutionIdentity } from './get_user';
+import {
+  isInitiatorWorkflow,
+  resolveInitiatorRequest,
+  supportsInitiator,
+  supportsInitiatorSource,
+} from './resolve_initiator_request';
 import {
   assertParentCanExecute,
   isOwnerWorkflow,
   resolveOwnerRequest,
   type StoredWorkflow,
 } from './resolve_owner_request';
-import { assertRunAsSupported } from './unsupported_run_as_mode';
+import { assertRunAsSupported, UNSUPPORTED_INITIATOR } from './unsupported_run_as_mode';
 import type { ContextDependencies } from '../workflow_context_manager/types';
 
 export interface RunRequests {
@@ -24,11 +31,15 @@ export interface RunRequests {
   starterRequest: KibanaRequest;
   /** The request the run's task is scheduled with, or an inline run uses. */
   runRequest: KibanaRequest;
-  /** Whose identity the run acts as, when it isn't the starter's. */
+  /** A verified starter snapshot, when admission itself authenticated the caller. */
+  starter?: ResolvedExecutionIdentity;
+  /** Whose identity the run acts as for an explicit Run as setting. */
   effectiveIdentity?: WorkflowEffectiveIdentity;
 }
 
 interface Admission {
+  path: 'execute' | 'step' | 'schedule' | 'bulk';
+  admittedProfileUid?: string;
   stored?: StoredWorkflow | null;
   spaceId: string;
   dependencies: ContextDependencies;
@@ -53,6 +64,55 @@ export const assertLatestSavedDefinition = (
   }
 };
 
+const admitOwner = async (
+  starterRequest: KibanaRequest,
+  workflow: WorkflowExecutionEngineModel,
+  stored: StoredWorkflow,
+  { spaceId, dependencies, context, resolveBulkOwner }: Admission
+): Promise<RunRequests> => {
+  assertLatestSavedDefinition(workflow, stored);
+  if (context.debug || context.contextOverride) {
+    throw Boom.badRequest('Run as owner does not support debugging or overriding step inputs.');
+  }
+  if (isWorkflowStepTriggered(context.triggeredBy as string | undefined)) {
+    await assertParentCanExecute(starterRequest, spaceId, dependencies);
+  }
+  const owner = resolveBulkOwner
+    ? await resolveBulkOwner(stored, spaceId)
+    : await resolveOwnerRequest(stored, spaceId, dependencies);
+  return { starterRequest, ...owner };
+};
+
+const admitInitiator = (
+  starterRequest: KibanaRequest,
+  workflow: WorkflowExecutionEngineModel,
+  stored: StoredWorkflow,
+  { context, spaceId, dependencies, admittedProfileUid, path }: Admission
+): Promise<RunRequests> => {
+  const triggeredBy = context.triggeredBy as string | undefined;
+  if (
+    stored.deleted_at ||
+    stored.spaceId !== spaceId ||
+    (path !== 'execute' && path !== 'step') ||
+    !supportsInitiatorSource(context, triggeredBy) ||
+    !supportsInitiator(stored.definition) ||
+    !supportsInitiator(workflow.definition)
+  ) {
+    throw Boom.badRequest(UNSUPPORTED_INITIATOR);
+  }
+
+  // Only explicit tests may replace the saved steps, never the saved identity.
+  const child = isWorkflowStepTriggered(triggeredBy);
+  if (workflow.isEphemeral || path === 'step') {
+    if (!workflow.isTestRun || !workflow.isEphemeral || child) {
+      throw Boom.badRequest(UNSUPPORTED_INITIATOR);
+    }
+  } else if (!isEqual(stored.definition, workflow.definition)) {
+    throw Boom.badRequest('Run as initiator requires the latest saved workflow. Reload and retry.');
+  }
+  return resolveInitiatorRequest(starterRequest, spaceId, dependencies, child, admittedProfileUid);
+};
+
 /** Resolves who started a run, and which credential and identity it runs with. */
 export const resolveRunRequest = async ({
   starterRequest,
@@ -67,27 +127,19 @@ export const resolveRunRequest = async ({
 }): Promise<RunRequests> => {
   const settings = workflow.definition?.settings;
   const stored = admission?.stored;
-  if (
-    admission &&
-    stored &&
-    isOwnerWorkflow(stored) &&
-    isOwnerWorkflow(workflow) &&
-    !inheritedIdentity &&
-    !workflow.isEphemeral &&
-    admission.context.triggeredBy !== 'scheduled'
-  ) {
-    const { spaceId, dependencies, context, resolveBulkOwner } = admission;
-    assertLatestSavedDefinition(workflow, stored);
-    if (context.debug || context.contextOverride) {
-      throw Boom.badRequest('Run as owner does not support debugging or overriding step inputs.');
+  if (admission && stored && !inheritedIdentity) {
+    if (isInitiatorWorkflow(stored) && isInitiatorWorkflow(workflow)) {
+      return admitInitiator(starterRequest, workflow, stored, admission);
     }
-    if (isWorkflowStepTriggered(context.triggeredBy as string | undefined)) {
-      await assertParentCanExecute(starterRequest, spaceId, dependencies);
+    if (
+      isOwnerWorkflow(stored) &&
+      isOwnerWorkflow(workflow) &&
+      !workflow.isEphemeral &&
+      admission.path !== 'step' &&
+      admission.context.triggeredBy !== 'scheduled'
+    ) {
+      return admitOwner(starterRequest, workflow, stored, admission);
     }
-    const owner = resolveBulkOwner
-      ? await resolveBulkOwner(stored, spaceId)
-      : await resolveOwnerRequest(stored, spaceId, dependencies);
-    return { starterRequest, ...owner };
   }
   assertRunAsSupported(stored?.definition?.settings);
   assertRunAsSupported(settings, inheritedIdentity);

@@ -6,7 +6,7 @@
  */
 
 import Boom from '@hapi/boom';
-import type { CoreStart, KibanaRequest } from '@kbn/core/server';
+import type { KibanaRequest } from '@kbn/core/server';
 import { type EsWorkflowExecution, findRunAsMode, type WorkflowRepository } from '@kbn/workflows';
 import { isOwnerRun, resolveOwnerRequest } from './resolve_owner_request';
 import { assertRunAsSupported } from './unsupported_run_as_mode';
@@ -15,16 +15,6 @@ import type { ContextDependencies } from '../workflow_context_manager/types';
 type ResumeExecution = Partial<
   Pick<EsWorkflowExecution, 'workflowDefinition' | 'effectiveIdentity'>
 >;
-
-export const INITIATOR_CREDENTIAL_ERROR = {
-  type: 'InitiatorExecutionError',
-  message: 'The workflow initiator credential is missing or invalid.',
-} as const;
-
-export const isInitiatorRun = (execution: ResumeExecution): boolean =>
-  execution.effectiveIdentity?.type === 'user' &&
-  execution.effectiveIdentity.mode === 'initiator' &&
-  findRunAsMode(execution.workflowDefinition?.settings?.run_as ?? '') === 'initiator';
 
 /** A user-mode approval only wakes the existing authenticated task. */
 export const resolveResumeRequest = (
@@ -58,34 +48,4 @@ export const resolveOwnerResumeRequest = async (
   if (!workflow.enabled && !execution.isTestRun) throw Boom.forbidden('The workflow is disabled.');
   const { runRequest } = await resolveOwnerRequest(workflow, spaceId, dependencies, execution);
   return runRequest;
-};
-
-/** Authenticate the retained task itself; never acquire another credential for an Initiator. */
-export const assertInitiatorRequest = async (
-  execution: EsWorkflowExecution,
-  request: KibanaRequest,
-  core: CoreStart
-): Promise<void> => {
-  const identity = execution.effectiveIdentity;
-  const invalid = () => Boom.forbidden(INITIATOR_CREDENTIAL_ERROR.message);
-  if (
-    identity?.type !== 'user' ||
-    identity.mode !== 'initiator' ||
-    request.spaceId !== execution.spaceId
-  ) {
-    throw invalid();
-  }
-  const user = await core.elasticsearch.client
-    .asScoped(request)
-    .asCurrentUser.security.authenticate()
-    .catch(() => {
-      throw invalid();
-    });
-  if (user.enabled === false || user.username !== identity.username) throw invalid();
-  if (
-    identity.profileUid &&
-    (await core.userProfile.getCurrentProfileId({ request })) !== identity.profileUid
-  ) {
-    throw invalid();
-  }
 };

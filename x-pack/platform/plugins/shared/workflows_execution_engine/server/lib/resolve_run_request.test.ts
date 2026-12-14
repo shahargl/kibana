@@ -45,7 +45,11 @@ describe('resolveRunRequest', () => {
           inheritedFrom: { workloadId: 'parent-workflow' },
         },
       })
-    ).rejects.toThrow(`Run as ${mode} isn't supported on this path yet.`);
+    ).rejects.toThrow(
+      mode === 'initiator'
+        ? 'Choose Owner or a service account'
+        : `Run as ${mode} isn't supported on this path yet.`
+    );
   });
 
   it('starts a service account run with the starter, acting as the service account', async () => {

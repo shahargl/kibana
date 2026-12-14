@@ -63,14 +63,24 @@ const canClaimLegacyOwner = (workflow: RunAsSubject): boolean =>
   Boolean(workflow.owner_id) &&
   !findRunAsMode(workflow.definition?.settings?.run_as ?? '');
 
-const initiatorRestriction = (
-  definition: RunAsSubject['definition']
-): RunAsPermissionReason | undefined => {
-  const triggers = definition?.triggers ?? [];
-  if (triggers.some(({ type }) => type === 'scheduled')) return 'has_schedule';
-  if (triggers.some(({ type }) => type === 'alert')) return 'has_alert_action';
+/** Returns whether a trigger type is allowed in an Initiator workflow. */
+export const isInitiatorSupportedTriggerType = (type: unknown): boolean =>
+  type === 'manual' || type === 'form';
+
+/** Returns the first Initiator incompatibility reason for a list of triggers, if any. */
+export const getInitiatorTriggerRestriction = (
+  triggers?: ReadonlyArray<{ type?: unknown } | null | undefined>
+):
+  | Extract<RunAsPermissionReason, 'has_schedule' | 'has_alert_action' | 'has_event_trigger'>
+  | undefined => {
+  if (!triggers) return undefined;
+  if (triggers.some((trigger) => trigger?.type === 'scheduled')) return 'has_schedule';
+  if (triggers.some((trigger) => trigger?.type === 'alert')) return 'has_alert_action';
   // Registered event types have arbitrary IDs. A form has its own run identity.
-  if (triggers.some(({ type }) => type !== 'manual' && type !== 'form')) return 'has_event_trigger';
+  if (triggers.some((trigger) => !isInitiatorSupportedTriggerType(trigger?.type))) {
+    return 'has_event_trigger';
+  }
+  return undefined;
 };
 
 /** Determines which destinations the caller can save from the persisted mode. */
@@ -107,7 +117,8 @@ export const getRunAsPermissions = ({
   } else {
     owner = { allowed: false, reason: 'owner_has_no_profile' };
   }
-  const restriction = owner.allowed && initiatorRestriction(workflow.definition);
+  const restriction =
+    owner.allowed && getInitiatorTriggerRestriction(workflow.definition?.triggers);
   return {
     owner,
     initiator: restriction ? { allowed: false, reason: restriction } : owner,
