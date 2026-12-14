@@ -26,6 +26,7 @@ import { emitWorkflowIdentityFailureEvent } from '../lib/emit_workflow_identity_
 import { hasExecutionAccess } from '../lib/has_workflow_access';
 import {
   assertOwnerRunCurrent,
+  getOwnerExecutionError,
   isOwnerRun,
   type StoredWorkflow,
 } from '../lib/resolve_owner_request';
@@ -359,12 +360,7 @@ export const runWorkflow = async (
   } catch (error) {
     const executionError =
       !enteredExecution &&
-      (ownerRun
-        ? {
-            type: 'OwnerExecutionError',
-            message: Boom.isBoom(error) ? error.message : 'Could not verify workflow owner access.',
-          }
-        : getWorkflowIdentityFailure(execution, error));
+      (ownerRun ? getOwnerExecutionError(error) : getWorkflowIdentityFailure(execution, error));
     if (executionError) {
       const failedExecution = await finalizeWorkflowIdentityFailure({
         ...params,
