@@ -16,7 +16,11 @@ import {
   type WorkflowDetailDto,
 } from '@kbn/workflows';
 import { GLOBAL_WORKFLOW_SPACE_ID } from '@kbn/workflows/server';
-import { InvalidYamlSchemaError } from '@kbn/workflows-yaml';
+import {
+  InvalidYamlSchemaError,
+  isRecord,
+  parseYamlToJSONWithoutValidation,
+} from '@kbn/workflows-yaml';
 import type { WorkflowAccessControlService } from './workflow_access_control';
 import type { WorkflowIdentities } from './workflow_identities';
 import { getRunAsModeUnavailableMessage, readYamlRunAs } from '../api/lib/workflow_prepare';
@@ -39,6 +43,27 @@ export const assertDraftRunAsUnchanged = (
   if (getSavedRunAs(workflow) !== (next && (findRunAsMode(next) ?? next))) {
     throw Boom.badRequest('Save the Run as change before testing this workflow.');
   }
+};
+
+export const INITIATOR_TRIGGER_ERROR =
+  'Run as initiator does not support schedules, events or alert actions. Remove the trigger or choose Owner or a service account.';
+
+/** Invalid drafts retain their trigger choices in YAML even when the definition is cleared. */
+export const hasIncompatibleInitiatorTriggers = (
+  document: WorkflowProperties,
+  next: string | undefined
+): boolean => {
+  if (next !== 'initiator' || document.deleted_at) return false;
+  const draft = !document.definition && parseYamlToJSONWithoutValidation(document.yaml);
+  const triggers =
+    document.definition?.triggers ??
+    (draft && draft.success && isRecord(draft.json) ? draft.json.triggers : undefined);
+  return (
+    Array.isArray(triggers) &&
+    triggers.some(
+      (trigger) => !isRecord(trigger) || (trigger.type !== 'manual' && trigger.type !== 'page')
+    )
+  );
 };
 
 type AccessInput = CreateWorkflowCommand['access_control'];
@@ -83,18 +108,16 @@ export const assertRunAsChangeAllowed = async (
   // Only a real binding, checked by withWorkflowBindingChange, is an alternative to ownership.
   if (getRunAsServiceAccountId(document.definition?.settings)) return;
   await assertCreator(context);
-  if (mode === 'initiator') {
-    throw new InvalidYamlSchemaError(getRunAsModeUnavailableMessage(mode));
-  }
   if (
-    mode === 'owner' &&
+    mode &&
     (!document.workflowUid ||
       document.spaceId === GLOBAL_WORKFLOW_SPACE_ID ||
       request?.spaceId !== document.spaceId ||
       previous?.managed ||
       document.managed)
   ) {
-    throw Boom.badRequest('Owner mode requires a user workflow with a UID in this space.');
+    const label = mode === 'owner' ? 'Owner' : 'Initiator';
+    throw Boom.badRequest(`${label} mode requires a user workflow with a UID in this space.`);
   }
 };
 
@@ -116,6 +139,9 @@ export const prepareRunAsSave = async (context: SaveContext): Promise<void> => {
     throw Boom.forbidden('Run as and access cannot be transferred across spaces.');
   }
   await assertRunAsChangeAllowed({ ...context, before, next });
+  if (hasIncompatibleInitiatorTriggers(document, next)) {
+    throw new InvalidYamlSchemaError(INITIATOR_TRIGGER_ERROR);
+  }
   const wasOwner = before === 'owner';
   const owner = next === 'owner';
   if (owner && !wasOwner) {

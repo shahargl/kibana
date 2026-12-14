@@ -22,6 +22,7 @@ import { resumeWorkflow } from './resume_workflow';
 import { runWorkflow } from './run_workflow';
 import { setupDependencies } from './setup_dependencies';
 import { drainConcurrencyQueueSlots } from '../concurrency/concurrency_queue_drainer';
+import { UNSUPPORTED_INITIATOR } from '../lib/unsupported_run_as_mode';
 import { isWorkflowIdentityTaskError } from '../lib/workflow_identity_task_error';
 import { WorkflowsMeteringService } from '../metering';
 import { workflowsExecutionEngineMock } from '../mocks';
@@ -147,7 +148,10 @@ describe.each([
       const { params, accounts } = setup({
         effectiveIdentity: { type: 'user', mode, username: 'alice', realm: 'native' },
       });
-      const message = `Run as ${mode} isn't supported on this path yet.`;
+      const message =
+        mode === 'initiator'
+          ? UNSUPPORTED_INITIATOR
+          : `Run as ${mode} isn't supported on this path yet.`;
       await expect(execute(params)).rejects.toThrow(message);
       expect(accounts.withScopedRequestForWorkload).not.toHaveBeenCalled();
       expect(setupDependencies).not.toHaveBeenCalled();
@@ -179,7 +183,9 @@ describe.each([
         },
       });
       await expect(execute(params)).rejects.toThrow(
-        `Run as ${mode} isn't supported on this path yet.`
+        mode === 'initiator'
+          ? UNSUPPORTED_INITIATOR
+          : `Run as ${mode} isn't supported on this path yet.`
       );
       expect(accounts.withScopedRequestForWorkload).not.toHaveBeenCalled();
       expect(setupDependencies).not.toHaveBeenCalled();

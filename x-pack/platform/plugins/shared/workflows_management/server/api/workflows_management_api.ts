@@ -1358,7 +1358,12 @@ export class WorkflowsManagementApi {
       assertDraftRunAsUnchanged(existingWorkflow, workflowJson.definition?.settings?.run_as);
     // The editor can submit the saved YAML verbatim. Run the stored definition in that case,
     // not a client-supplied draft or a fresh parse with different defaults.
-    const savedOwner = getSavedRunAs(existingWorkflow) === 'owner';
+    const savedMode = getSavedRunAs(existingWorkflow);
+    const savedOwner = savedMode === 'owner';
+    const useStoredDefinition = savedOwner || (savedMode === 'initiator' && !workflowYaml);
+    if (savedMode === 'initiator' && !existingWorkflow?.definition) {
+      throw Boom.badRequest('Save a valid Initiator workflow before testing it.');
+    }
     if (
       savedOwner &&
       (!existingWorkflow?.definition || resolvedYaml !== existingWorkflow.yaml || isDebugRun)
@@ -1375,7 +1380,7 @@ export class WorkflowsManagementApi {
         id: resolvedWorkflowId,
         name: workflowJson.name,
         enabled: workflowJson.enabled,
-        definition: savedOwner ? existingWorkflow?.definition : workflowJson.definition,
+        definition: useStoredDefinition ? existingWorkflow?.definition : workflowJson.definition,
         yaml: resolvedYaml,
         version: existingWorkflow?.version,
         ...(existingWorkflow?.workflowUid ? { workflowUid: existingWorkflow.workflowUid } : {}),
