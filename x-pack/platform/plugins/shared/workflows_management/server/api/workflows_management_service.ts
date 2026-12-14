@@ -23,6 +23,7 @@ import type {
   ExecutionType,
   TriggerSchemaOptions,
   UpdatedWorkflowResponseDto,
+  UpdateWorkflowCommand,
   ValidateWorkflowResponseDto,
   WorkflowAggsDto,
   WorkflowDetailDto,
@@ -113,12 +114,13 @@ import type {
 } from '../pages/workflow_pages_service';
 import { ManagedWorkflowsService } from '../services/managed_workflows_service';
 import type { HitlStepClaim } from '../services/mark_step_as_responded_updater';
-import { WorkflowAccessControlService } from '../services/workflow_access_control';
+import type { WorkflowAccessControlService } from '../services/workflow_access_control';
 import { WorkflowChangeHistoryService } from '../services/workflow_change_history_service';
 import {
   type BulkCreateWorkflowsResult,
   type CreateWorkflowOptions,
   WorkflowCrudService,
+  type WorkflowSaveVisibility,
 } from '../services/workflow_crud_service';
 import type {
   DescendantExecutionStatusCountsParams,
@@ -206,7 +208,6 @@ export class WorkflowsService {
   private searchService!: WorkflowSearchService;
   private crudService!: WorkflowCrudService;
   private pages?: WorkflowPagesServiceStart;
-  private accessControlService?: WorkflowAccessControlService;
   private managedWorkflowsService!: ManagedWorkflowsService;
   private readonly changeHistoryService: WorkflowChangeHistoryService;
   private getActionsClient!: () => Promise<IUnsecuredActionsClient>;
@@ -327,6 +328,7 @@ export class WorkflowsService {
     });
 
     this.searchService = new WorkflowSearchService({
+      getRunAsStatus: (document) => this.crudService.getRunAsStatus(document),
       logger: this.logger,
       workflowStorage: this.workflowStorage,
       esClient: this.esClient,
@@ -352,6 +354,7 @@ export class WorkflowsService {
 
     this.crudService = new WorkflowCrudService({
       runAsModesEnabled: this.runAsModesEnabled,
+      taskManager: pluginsStart.taskManager,
       authz: this.pluginsStart.security?.authz,
       getSpaceId: (request) => request.spaceId,
       getServiceAccountBindings: () => this.workflowsExecutionEngine.serviceAccountBindings,
@@ -456,18 +459,18 @@ export class WorkflowsService {
 
   public async getAccessControl(): Promise<WorkflowAccessControlService> {
     await this.ensureInitialized();
-    return (this.accessControlService ??= new WorkflowAccessControlService(
-      this.coreStart,
-      this.crudService,
-      this.pluginsStart.security?.authz,
-      this.crudService.identities
-    ));
+    return this.crudService.access;
+  }
+
+  public async repairRunAs(id: string, spaceId: string, request: KibanaRequest): Promise<void> {
+    await this.ensureInitialized();
+    return this.crudService.repairRunAs(id, spaceId, request);
   }
 
   public async getWorkflow(
     id: string,
     spaceId: string,
-    options?: { includeDeleted?: boolean }
+    options?: { includeDeleted?: boolean; runAsStatusFor?: KibanaRequest }
   ): Promise<WorkflowDetailDto | null> {
     await this.ensureInitialized();
     return this.crudService.getWorkflow(id, spaceId, options);
@@ -590,11 +593,11 @@ export class WorkflowsService {
 
   public async updateWorkflow(
     id: string,
-    workflow: Partial<EsWorkflow>,
+    workflow: UpdateWorkflowCommand,
     spaceId: string,
     request: KibanaRequest,
     options: { isManaged: boolean }
-  ): Promise<UpdatedWorkflowResponseDto> {
+  ): Promise<UpdatedWorkflowResponseDto & WorkflowSaveVisibility> {
     await this.ensureInitialized();
     return this.crudService.updateWorkflow(id, workflow, spaceId, request, options);
   }
@@ -604,7 +607,7 @@ export class WorkflowsService {
     eventId: string,
     spaceId: string,
     request: KibanaRequest
-  ): Promise<RestoreWorkflowVersionResponseDto> {
+  ): Promise<RestoreWorkflowVersionResponseDto & WorkflowSaveVisibility> {
     await this.ensureInitialized();
     return this.crudService.restoreWorkflowVersion(workflowId, eventId, spaceId, request);
   }

@@ -14,7 +14,8 @@ import type {
   SecurityServiceStart,
 } from '@kbn/core/server';
 import type { LicensingPluginStart } from '@kbn/licensing-plugin/server';
-import type { CheckPrivilegesWithRequest } from '@kbn/security-plugin-types-server';
+import type { SecurityPluginStart } from '@kbn/security-plugin-types-server';
+import type { TaskManagerStartContract } from '@kbn/task-manager-plugin/server';
 import type { PublicMethodsOf } from '@kbn/utility-types';
 import type {
   IWorkflowLogsQueryService,
@@ -26,6 +27,7 @@ import type { ExecutionsIoClient } from '@kbn/workflows-execution-engine/server/
 import type { WorkflowsExtensionsServerPluginStart } from '@kbn/workflows-extensions/server';
 
 import type { IWorkflowChangeHistoryService } from './workflow_change_history_types';
+import type { WorkflowCrudService } from './workflow_crud_service';
 import type { WorkflowExecutionQueryService } from './workflow_execution_query_service';
 import type { WorkflowValidationService } from './workflow_validation_service';
 import type { WorkflowPagesSystemClient } from '../pages/workflow_pages_system_client';
@@ -41,7 +43,11 @@ export interface WorkflowStorageDeps {
 /** Deps for WorkflowCrudService (CRUD + deletion + disable-all). */
 export interface WorkflowCrudDeps extends WorkflowStorageDeps {
   runAsModesEnabled?: boolean;
-  authz?: { checkPrivilegesWithRequest: CheckPrivilegesWithRequest };
+  authz?: SecurityPluginStart['authz'];
+  taskManager?: Pick<
+    TaskManagerStartContract,
+    'ensureScheduled' | 'getFakeRequestForTask' | 'removeIfExists'
+  >;
   getSpaceId: (request: KibanaRequest) => string;
   getServiceAccountBindings: () => WorkflowsExecutionEnginePluginStart['serviceAccountBindings'];
   getSecurity: () => SecurityServiceStart | undefined;
@@ -59,6 +65,7 @@ export interface WorkflowCrudDeps extends WorkflowStorageDeps {
 
 /** Deps for WorkflowSearchService. */
 export interface WorkflowSearchDeps extends WorkflowStorageDeps {
+  getRunAsStatus?: WorkflowCrudService['getRunAsStatus'];
   esClient: ElasticsearchClient;
   workflowExecutionsDataClient: WorkflowExecutionsDataClient;
   userProfile: Pick<CoreStart['userProfile'], 'bulkGet' | 'suggest'>;

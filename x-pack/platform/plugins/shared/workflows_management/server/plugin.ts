@@ -32,6 +32,7 @@ import { getWorkflowsManagementFeatureConfig } from './features';
 import { createWorkflowsInboxProvider } from './inbox/workflows_inbox_provider';
 import { registerLibraryEventTypes, registerLibraryUsageCollector } from './library';
 import { WorkflowPagesService } from './pages/workflow_pages_service';
+import { registerOwnerIdentityTask } from './services/owner_credential_provider';
 import { registerConnectorEventTriggers } from './triggers/register_connector_event_triggers';
 import type {
   WorkflowsRequestHandlerContext,
@@ -73,6 +74,7 @@ export class WorkflowsPlugin implements Plugin<
     this.logger.debug('Workflows Management: Setup');
 
     registerUISettings(core, plugins, { pagesEnabled: this.config.pages.enabled });
+    if (plugins.taskManager) registerOwnerIdentityTask(plugins.taskManager);
     registerLibraryEventTypes(core.analytics);
     if (plugins.usageCollection) {
       registerLibraryUsageCollector({

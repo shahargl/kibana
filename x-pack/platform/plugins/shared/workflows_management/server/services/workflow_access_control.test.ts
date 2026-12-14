@@ -127,9 +127,23 @@ describe('WorkflowAccessControlService', () => {
         elasticsearch: { cluster: ['manage_security'], index: {} },
       });
       expect(results[0].run_as_permissions).toEqual({
-        owner: { allowed: true },
-        initiator: { allowed: true },
+        owner: { allowed: false },
+        initiator: { allowed: false },
         service_account: { allowed: false, reason: 'needs_bind_permission' },
+      });
+    });
+
+    it('allows only the supported mode for a creator with the flag enabled', async () => {
+      const enabled = new WorkflowAccessControlService(
+        core,
+        crud,
+        authz,
+        new WorkflowIdentities(() => core, true)
+      );
+      expect((await enabled.toDto(document, request)).run_as_permissions).toEqual({
+        owner: { allowed: true },
+        initiator: { allowed: false },
+        service_account: { allowed: true },
       });
     });
 

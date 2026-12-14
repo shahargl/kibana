@@ -48,3 +48,9 @@ export type {
 
 export { computeDefinitionBinding } from './lib/definition_binding';
 export type { DefinitionBindingInput } from './lib/definition_binding';
+export {
+  OWNER_IDENTITY_TASK_TYPE,
+  getOwnerIdentityTaskId,
+  getOwnerIdentityTaskParams,
+} from './lib/owner_identity_task';
+export type { OwnerIdentityTaskParams } from './lib/owner_identity_task';
