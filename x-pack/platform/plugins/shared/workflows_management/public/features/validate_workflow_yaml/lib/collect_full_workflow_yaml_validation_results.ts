@@ -6,9 +6,11 @@
  */
 
 import type { Document, LineCounter } from 'yaml';
+import { isScalar } from 'yaml';
 import type { monaco } from '@kbn/code-editor';
 import type { ESQLCallbacks } from '@kbn/esql-types';
 import type { ConnectorTypeInfo, WorkflowYaml } from '@kbn/workflows';
+import { findRunAsMode } from '@kbn/workflows';
 import type { WorkflowGraph } from '@kbn/workflows/graph';
 import type { WorkflowContextRegistry, YamlValidationResult } from '@kbn/workflows-yaml';
 import { collectAllConnectorIds } from './collect_all_connector_ids';
@@ -25,6 +27,10 @@ import { validateServiceAccountReference } from '../../../../common/lib/validate
 import type { WorkflowsResponse } from '../../../entities/workflows/model/types';
 import type { GraphBuildErrorInfo } from '../../../entities/workflows/store/workflow_detail/types';
 import type { WorkflowLookup } from '../../../entities/workflows/store/workflow_detail/utils/build_workflow_lookup';
+import {
+  getInitiatorRestriction,
+  noInitiatorMessage,
+} from '../../../entities/workflows/store/workflow_detail/utils/run_as_access';
 import type { GetStepPropertyHandler } from '../../../widgets/workflow_yaml_editor/lib/autocomplete/suggestions/step_property/get_step_property_suggestions';
 import { validateEsqlSteps } from '../../../widgets/workflow_yaml_editor/lib/esql_validation/validate_esql_steps';
 
@@ -43,6 +49,7 @@ export interface WorkflowYamlValidationContext {
   esqlCallbacks: ESQLCallbacks;
   signal?: AbortSignal;
   isManaged: boolean;
+  runAsModesEnabled?: boolean;
   /** Omitted where no service account directory is available; the `run_as` check then skips. */
   lookupServiceAccount?: ServiceAccountLookup;
 }
@@ -115,7 +122,26 @@ export async function collectFullWorkflowYamlValidationResults({
   }
   results.push(...validateGraphBuild(graphBuildError, workflowLookup, lineCounter));
 
-  if (context.lookupServiceAccount) {
+  const node = context.runAsModesEnabled && yamlDocument.getIn(['settings', 'run_as'], true);
+  const runAs = isScalar(node) ? node : undefined;
+  const mode = typeof runAs?.value === 'string' && findRunAsMode(runAs.value);
+  if (mode === 'initiator' && runAs?.range && getInitiatorRestriction(yamlDocument)) {
+    const start = lineCounter.linePos(runAs.range[0]);
+    const end = lineCounter.linePos(runAs.range[1]);
+    results.push({
+      id: 'run-as-initiator-trigger',
+      owner: 'service-account-validation',
+      ruleId: 'runAsModeUnavailable',
+      severity: 'error',
+      message: noInitiatorMessage,
+      startLineNumber: start.line,
+      startColumn: start.col,
+      endLineNumber: end.line,
+      endColumn: end.col,
+      hoverMessage: null,
+    });
+  }
+  if (!mode && context.lookupServiceAccount) {
     asyncValidations.push(
       validateServiceAccountReference(yamlDocument, lineCounter, context.lookupServiceAccount)
     );

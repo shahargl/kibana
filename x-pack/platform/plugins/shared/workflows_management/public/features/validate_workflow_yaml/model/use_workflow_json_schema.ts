@@ -42,7 +42,9 @@ export const useWorkflowJsonSchema = ({
   loose = false,
 }: UseWorkflowJsonSchemaOptions = {}): UseWorkflowJsonSchemaResult => {
   const connectorsData = useAvailableConnectors();
-  const serviceAccountsEnabled = useKibana().services.security.serviceAccounts.isEnabled();
+  const { security, workflowsManagement } = useKibana().services;
+  const runAsEnabled =
+    security.serviceAccounts.isEnabled() || workflowsManagement?.runAsModesEnabled;
 
   // TODO: download from server instead of generating on client
 
@@ -69,7 +71,7 @@ export const useWorkflowJsonSchema = ({
       if (jsonSchema) {
         guardStepUnionAlternativesByType(jsonSchema);
       }
-      if (jsonSchema && !serviceAccountsEnabled) {
+      if (jsonSchema && !runAsEnabled) {
         const workflowSchema = getOrResolveObject<z.core.JSONSchema.JSONSchema>(
           jsonSchema,
           jsonSchema
@@ -96,5 +98,5 @@ export const useWorkflowJsonSchema = ({
         uri: null,
       };
     }
-  }, [connectorsData, loose, serviceAccountsEnabled]);
+  }, [connectorsData, loose, runAsEnabled]);
 };

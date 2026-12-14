@@ -18,6 +18,8 @@ import type { WorkflowsCreateRouteTemplate } from '@kbn/workflows-ui';
 import { loadExecutionThunk } from './thunks/load_execution_thunk';
 import type { ActiveTab, ComputedData, LineColumnPosition, WorkflowDetailState } from './types';
 import { addLoadingStateReducers, initialLoadingState } from './utils/loading_states';
+import { isOwnerMode } from './utils/run_as_access';
+import type { PendingAccess } from './utils/run_as_access';
 import { resolveFocusForLine } from './utils/trigger_finder';
 import { getWorkflowZodSchema } from '../../../../../common/schema';
 import { triggerSchemas } from '../../../../trigger_schemas';
@@ -81,6 +83,7 @@ const workflowDetailSlice = createSlice({
   reducers: {
     setWorkflow: (state, action: { payload: WorkflowDetailDto }) => {
       if (state.workflow?.id !== action.payload?.id) {
+        state.pendingAccess = undefined;
         // New workflow: re-arm the middleware bootstrap (the `!computed` guard needs
         // undefined) and drop cursor/focus state carried over from the previous workflow.
         state.computed = undefined;
@@ -97,7 +100,14 @@ const workflowDetailSlice = createSlice({
       }
     },
     setYamlString: (state, action: { payload: string }) => {
+      // A manual YAML edit (including undo) must not carry delegation into another mode.
+      if (state.pendingAccess && state.pendingAccess.ownerMode !== isOwnerMode(action.payload)) {
+        state.pendingAccess = undefined;
+      }
       state.yamlString = action.payload;
+    },
+    setPendingAccess: (state, action: { payload: PendingAccess | undefined }) => {
+      state.pendingAccess = action.payload;
     },
     setIsYamlSynced: (state, action: { payload: boolean }) => {
       state.isYamlSynced = action.payload;
@@ -328,6 +338,7 @@ export const {
   setWorkflow,
   updateWorkflow,
   setYamlString,
+  setPendingAccess,
   setIsYamlSynced,
   setIsCheckingSave,
   setCursorPosition,

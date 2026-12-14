@@ -5,7 +5,7 @@
  * 2.0.
  */
 
-import { fireEvent, render } from '@testing-library/react';
+import { act, fireEvent, render } from '@testing-library/react';
 import React from 'react';
 import { of } from 'rxjs';
 import { openAppMenuOverflow } from '@kbn/app-header/test_helpers';
@@ -19,6 +19,7 @@ import {
   _clearComputedData,
   setActiveTab,
   setHasYamlSchemaValidationErrors,
+  setPendingAccess,
   setWorkflow,
   setYamlString,
 } from '../../../entities/workflows/store/workflow_detail/slice';
@@ -340,6 +341,43 @@ describe('WorkflowDetailHeader', () => {
   it('shows saved status when no changes', () => {
     const { getByTestId } = renderWithProviders(<WorkflowDetailHeader {...defaultProps} />);
     expect(getByTestId('saveWorkflowHeaderButton')).toBeDisabled();
+  });
+
+  it('offers Access and Run as when creating, without changing the template', () => {
+    mockUseParams.mockReturnValue({});
+    mockUseKibana.mockReturnValue({
+      services: { ...mockUseKibana().services, workflowsManagement: { runAsModesEnabled: true } },
+    });
+    const result = render(<WorkflowDetailHeader {...defaultProps} />, {
+      wrapper: ({ children }) => <TestWrapper>{children}</TestWrapper>,
+    });
+    expect(result.getByRole('button', { name: 'Access and Run as' })).toBeEnabled();
+  });
+
+  it('enables Save for access-only changes', () => {
+    mockUseKibana.mockReturnValue({
+      services: { ...mockUseKibana().services, workflowsManagement: { runAsModesEnabled: true } },
+    });
+    const { store, getByTestId } = renderWithProviders(<WorkflowDetailHeader {...defaultProps} />);
+    expect(getByTestId('saveWorkflowHeaderButton')).toBeDisabled();
+    act(() => {
+      store.dispatch(
+        setWorkflow({
+          ...mockWorkflow,
+          permissions: { edit: true, read: true, execute: true, manage: true },
+        })
+      );
+      store.dispatch(
+        setPendingAccess({ ownerMode: false, value: { access_mode: 'private', entries: [] } })
+      );
+    });
+    expect(getByTestId('saveWorkflowHeaderButton')).toBeEnabled();
+  });
+
+  it('keeps the old access control action when modes are off', () => {
+    const result = renderWithProviders(<WorkflowDetailHeader {...defaultProps} />);
+    expect(result.getByRole('button', { name: 'Access control' })).toBeDisabled();
+    expect(result.queryByTestId('workflowRunAsBadge')).not.toBeInTheDocument();
   });
 
   it('shows unsaved changes when there are changes', () => {

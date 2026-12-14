@@ -39,6 +39,7 @@ import {
   setActiveTab,
   setExecution,
   setIsTestModalOpen,
+  setPendingAccess,
   setRemixTemplate,
   setReplayExecutionId,
   setYamlString,
@@ -191,6 +192,7 @@ export function WorkflowDetailPage({ id }: { id?: string }) {
     }
     seededRef.current = true;
 
+    dispatch(setPendingAccess(undefined));
     dispatch(setYamlString(initialYaml || workflowDefaultYaml));
     // Reset on every create session, so a plain create never inherits an earlier remix.
     dispatch(

@@ -44,7 +44,8 @@ export function useWorkflowYamlValidationContext(): WorkflowYamlValidationContex
   const connectorsLoadState = useSelector(selectConnectorsLoadState);
   const workflows = useSelector(selectWorkflows);
   const isManaged = useSelector(selectWorkflow)?.managed === true;
-  const { application, http, data, licensing, workflowsExtensions } = useKibana().services;
+  const { application, http, data, licensing, workflowsExtensions, workflowsManagement } =
+    useKibana().services;
   const registry = useMemo(
     () =>
       createWorkflowContextRegistry(workflowsExtensions, (workflowId) =>
@@ -77,6 +78,7 @@ export function useWorkflowYamlValidationContext(): WorkflowYamlValidationContex
       }),
       workflows,
       isManaged,
+      runAsModesEnabled: workflowsManagement?.runAsModesEnabled,
       lookupServiceAccount: serviceAccountDirectory.lookup,
       getPropertyHandler,
       esqlCallbacks: esqlCallbacksRef.current,
@@ -88,6 +90,7 @@ export function useWorkflowYamlValidationContext(): WorkflowYamlValidationContex
       getPropertyHandler,
       registry,
       serviceAccountDirectory,
+      workflowsManagement?.runAsModesEnabled,
       workflows,
       isManaged,
     ]

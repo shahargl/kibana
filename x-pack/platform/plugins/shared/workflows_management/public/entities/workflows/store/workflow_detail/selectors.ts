@@ -32,9 +32,10 @@ export const selectWorkflowTags = createSelector(
   (workflow) => workflow?.tags ?? []
 );
 
+export const selectPendingAccess = createSelector(selectDetail, (detail) => detail.pendingAccess);
 export const selectHasChanges = createSelector(
   selectDetail,
-  (detail) => detail.yamlString !== detail.workflow?.yaml
+  (detail) => Boolean(detail.pendingAccess) || detail.yamlString !== detail.workflow?.yaml
 );
 
 export const selectIsYamlSynced = createSelector(selectDetail, (detail) => detail.isYamlSynced);

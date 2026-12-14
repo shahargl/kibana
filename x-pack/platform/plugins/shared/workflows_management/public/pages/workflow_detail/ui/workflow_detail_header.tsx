@@ -18,8 +18,9 @@ import { ChangeHistoryModalContext } from '@kbn/change-history-ui';
 import type { AppMenuConfig, AppMenuItemType } from '@kbn/core-chrome-app-menu-components';
 import { useMemoCss } from '@kbn/css-utils/public/use_memo_css';
 import { i18n } from '@kbn/i18n';
-import { getPageTriggerId, isPageTrigger } from '@kbn/workflows';
+import { getPageTriggerId, getRunAsServiceAccountId, isPageTrigger } from '@kbn/workflows';
 import { useWorkflowsCapabilities } from '@kbn/workflows-ui';
+import { useRunAsBadges } from './use_run_as_badges';
 import { WorkflowAccessControlModal } from './workflow_access_control_modal';
 import { PLUGIN_ID, WORKFLOWS_DOCUMENTATION_URL } from '../../../../common';
 import { useUpdateWorkflow } from '../../../entities/workflows/model/use_update_workflow';
@@ -53,6 +54,10 @@ import {
   type WorkflowDetailRouteState,
 } from '../../../shared/utils/workflow_navigation';
 import { triggerSchemas } from '../../../trigger_schemas';
+import {
+  accessAndRunAsTitle,
+  RunAsPanel,
+} from '../../../widgets/workflow_yaml_editor/ui/service_accounts/run_as_panel';
 
 const executionsTabReadExecutionDisabledTooltip = i18n.translate(
   'workflows.workflowDetailHeader.executionsTabReadExecutionDisabledTooltip',
@@ -126,7 +131,8 @@ export const WorkflowDetailHeader = React.memo(
     onOpenExecutionList,
   }: WorkflowDetailHeaderProps) => {
     const { id: workflowId } = useParams<{ id?: string }>();
-    const { application } = useKibana().services;
+    const { application, workflowsManagement } = useKibana().services;
+    const modesEnabled = workflowsManagement?.runAsModesEnabled === true;
     const back = useWorkflowDetailHeaderBack();
     const styles = useMemoCss(componentStyles);
     const [isAccessOpen, setIsAccessOpen] = useState(false);
@@ -171,6 +177,10 @@ export const WorkflowDetailHeader = React.memo(
     const { confirmDisable, confirmModal: disableConfirmModal } = useDisableWorkflowsConfirmation();
     const saveYaml = useSaveYamlWithConfirmation(confirmDisable);
     const isSaving = useSelector(selectIsSaveInProgress);
+    const runAsBadges = useRunAsBadges(
+      modesEnabled && !isManagedWorkflow,
+      canUpdateWorkflow && !isSaving && !isLoading
+    );
     const handleSaveWorkflow = useCallback(() => {
       saveYaml();
     }, [saveYaml]);
@@ -387,7 +397,7 @@ export const WorkflowDetailHeader = React.memo(
     );
 
     const badges = useMemo<AppHeaderBadge[]>(() => {
-      const result: AppHeaderBadge[] = [];
+      const result: AppHeaderBadge[] = [...runAsBadges];
 
       if (pageShareStatus) {
         result.push({
@@ -460,6 +470,7 @@ export const WorkflowDetailHeader = React.memo(
 
       return result;
     }, [
+      runAsBadges,
       pageShareStatus,
       isManagedWorkflow,
       hasUnsavedChanges,
@@ -530,6 +541,14 @@ export const WorkflowDetailHeader = React.memo(
     ]);
 
     const share = useMemo(() => {
+      if (modesEnabled && !isManagedWorkflow) {
+        return {
+          label: accessAndRunAsTitle,
+          onClick: () => setIsAccessOpen(true),
+          isDisabled:
+            !canSaveWorkflow || !isYamlSynced || isViewingExecution || isSaving || isLoading,
+        };
+      }
       if (!workflowId || isManagedWorkflow) return undefined;
       return {
         label: i18n.translate('workflows.access.buttonLabel', { defaultMessage: 'Access control' }),
@@ -549,7 +568,18 @@ export const WorkflowDetailHeader = React.memo(
             }
           : undefined,
       };
-    }, [canManageAccess, isManagedWorkflow, workflow?.permissions?.manage, workflowId]);
+    }, [
+      modesEnabled,
+      canSaveWorkflow,
+      isYamlSynced,
+      isViewingExecution,
+      isSaving,
+      isLoading,
+      canManageAccess,
+      isManagedWorkflow,
+      workflow?.permissions?.manage,
+      workflowId,
+    ]);
 
     return (
       <>
@@ -564,14 +594,19 @@ export const WorkflowDetailHeader = React.memo(
             spacing="compact"
           />
         </EuiPageTemplate>
-        {isAccessOpen && workflow && (
+        {isAccessOpen && modesEnabled && <RunAsPanel onClose={() => setIsAccessOpen(false)} />}
+        {isAccessOpen && !modesEnabled && workflow && (
           <WorkflowAccessControlModal workflow={workflow} onClose={() => setIsAccessOpen(false)} />
         )}
         {isPageShareOpen && workflowId && savedPageTrigger && (
           <WorkflowPageShareModal
             workflowId={workflowId}
             pageId={getPageTriggerId(savedPageTrigger)}
-            serviceAccountId={workflow?.definition?.settings?.run_as}
+            serviceAccountId={
+              modesEnabled
+                ? getRunAsServiceAccountId(workflow?.definition?.settings)
+                : workflow?.definition?.settings?.run_as
+            }
             onClose={() => setIsPageShareOpen(false)}
           />
         )}

@@ -5,6 +5,7 @@
  * 2.0.
  */
 
+import { LineCounter, parseDocument } from 'yaml';
 import { monaco } from '@kbn/code-editor';
 
 const structuralResult: YamlValidationResult = {
@@ -152,6 +153,48 @@ describe('collectFullWorkflowYamlValidationResults', () => {
   beforeEach(() => {
     jest.clearAllMocks();
   });
+
+  it.each([
+    { runAs: 'owner', enabled: true, unavailable: false },
+    { runAs: 'initiator', enabled: true, unavailable: false },
+    { runAs: 'owner', enabled: false, unavailable: true },
+    { runAs: 'initiator', enabled: false, unavailable: true },
+    { runAs: 'kibana/reader', enabled: true, unavailable: false },
+    { runAs: 'initiator', enabled: true, unavailable: false, trigger: 'scheduled' },
+    { runAs: 'initiator', enabled: true, unavailable: false, trigger: 'alert' },
+    { runAs: 'initiator', enabled: true, unavailable: false, trigger: 'custom.event' },
+  ])(
+    'validates $runAs when modes enabled=$enabled and trigger=$trigger',
+    async ({ runAs, enabled, unavailable, trigger }) => {
+      const yamlString = `${yaml}\ntriggers: [{ type: ${trigger ?? 'manual'} }]\nsettings:\n  run_as: ${runAs}`;
+      const model = monaco.editor.createModel(yamlString, 'yaml');
+      const lineCounter = new LineCounter();
+      const lookupServiceAccount = jest.fn().mockResolvedValue({ status: 'unknown' });
+      const results = await collectFullWorkflowYamlValidationResults({
+        yamlString,
+        model,
+        lineCounter,
+        yamlDocument: parseDocument(yamlString, { lineCounter }),
+        context: {
+          registry: emptyRegistry,
+          isManaged: false,
+          connectorTypes: { status: 'ready', value: {} },
+          connectorsManagementUrl: 'http://test/connectors',
+          workflows: null,
+          getPropertyHandler: () => null,
+          esqlCallbacks: {},
+          runAsModesEnabled: enabled,
+          lookupServiceAccount,
+        },
+      });
+      expect(results.some(({ ruleId }) => ruleId === 'runAsModeUnavailable')).toBe(
+        unavailable || Boolean(trigger)
+      );
+      expect(results.some(({ id }) => id === 'run-as-initiator-trigger')).toBe(Boolean(trigger));
+      expect(lookupServiceAccount).toHaveBeenCalledTimes(runAs === 'kibana/reader' ? 1 : 0);
+      model.dispose();
+    }
+  );
 
   it('layers contextual validators on top of structural validation', async () => {
     const model = monaco.editor.createModel(yaml, 'yaml');
