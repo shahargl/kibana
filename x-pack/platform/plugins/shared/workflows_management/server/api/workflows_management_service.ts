@@ -23,6 +23,7 @@ import type {
   ExecutionType,
   TriggerSchemaOptions,
   UpdatedWorkflowResponseDto,
+  UpdateWorkflowCommand,
   ValidateWorkflowResponseDto,
   WorkflowAggsDto,
   WorkflowDetailDto,
@@ -82,6 +83,7 @@ import type {
   SearchStepExecutionsParams,
 } from './workflows_management_api';
 
+import type { ExecutionIdentityFilters } from '../../common/execution_identity_filters';
 import type { WorkflowFormStatus } from '../../common/forms';
 import type {
   RestoreWorkflowVersionResponseDto,
@@ -113,12 +115,13 @@ import {
 import { WorkflowsElasticsearchUnavailableError } from '../lib/workflows_elasticsearch_unavailable_error';
 import { ManagedWorkflowsService } from '../services/managed_workflows_service';
 import type { HitlStepClaim } from '../services/mark_step_as_responded_updater';
-import { WorkflowAccessControlService } from '../services/workflow_access_control';
+import type { WorkflowAccessControlService } from '../services/workflow_access_control';
 import { WorkflowChangeHistoryService } from '../services/workflow_change_history_service';
 import {
   type BulkCreateWorkflowsResult,
   type CreateWorkflowOptions,
   WorkflowCrudService,
+  type WorkflowSaveVisibility,
 } from '../services/workflow_crud_service';
 import type {
   DescendantExecutionStatusCountsParams,
@@ -137,7 +140,7 @@ import {
 import { WorkflowTaskScheduler } from '../tasks/workflow_task_scheduler';
 import type { WorkflowsServerPluginSetupDeps, WorkflowsServerPluginStartDeps } from '../types';
 
-export interface SearchExecutionsViewParams {
+export interface SearchExecutionsViewParams extends ExecutionIdentityFilters {
   request?: KibanaRequest;
   accessControlFilter?: estypes.QueryDslQueryContainer;
   query?: estypes.QueryDslQueryContainer;
@@ -159,7 +162,7 @@ export interface SearchExecutionsViewParams {
   includeManagedExecutions?: boolean;
 }
 
-export interface SearchWorkflowExecutionsParams {
+export interface SearchWorkflowExecutionsParams extends ExecutionIdentityFilters {
   request?: KibanaRequest;
   accessControlFilter?: estypes.QueryDslQueryContainer;
   workflowId?: string;
@@ -203,7 +206,6 @@ export class WorkflowsService {
   private searchService!: WorkflowSearchService;
   private crudService!: WorkflowCrudService;
   private forms?: WorkflowFormsServiceStart;
-  private accessControlService?: WorkflowAccessControlService;
   private managedWorkflowsService!: ManagedWorkflowsService;
   private readonly changeHistoryService: WorkflowChangeHistoryService;
   private getActionsClient!: () => Promise<IUnsecuredActionsClient>;
@@ -222,7 +224,7 @@ export class WorkflowsService {
     public readonly kibanaVersion: string,
     /** Set up by the plugin. Without it, workflows have no forms. */
     private readonly formsService?: WorkflowFormsService,
-    private readonly runAsModesEnabled = false
+    public readonly runAsModesEnabled = false
   ) {
     this.changeHistoryService = new WorkflowChangeHistoryService(logger, kibanaVersion);
     this.initPromise = this.initialize(core);
@@ -308,6 +310,7 @@ export class WorkflowsService {
         });
       },
       formsEnabled: this.formsService !== undefined,
+      runAsModesEnabled: this.runAsModesEnabled,
     });
 
     const { workflowExecutionsDataClient, stepExecutionsDataClient, executionsIoDataClient } =
@@ -324,6 +327,7 @@ export class WorkflowsService {
     });
 
     this.searchService = new WorkflowSearchService({
+      getRunAsStatus: (document) => this.crudService.getRunAsStatus(document),
       logger: this.logger,
       workflowStorage: this.workflowStorage,
       esClient: this.esClient,
@@ -349,6 +353,7 @@ export class WorkflowsService {
 
     this.crudService = new WorkflowCrudService({
       runAsModesEnabled: this.runAsModesEnabled,
+      taskManager: pluginsStart.taskManager,
       authz: this.pluginsStart.security?.authz,
       getSpaceId: (request) => request.spaceId,
       getServiceAccountBindings: () => this.workflowsExecutionEngine.serviceAccountBindings,
@@ -453,18 +458,18 @@ export class WorkflowsService {
 
   public async getAccessControl(): Promise<WorkflowAccessControlService> {
     await this.ensureInitialized();
-    return (this.accessControlService ??= new WorkflowAccessControlService(
-      this.coreStart,
-      this.crudService,
-      this.pluginsStart.security?.authz,
-      this.crudService.identities
-    ));
+    return this.crudService.access;
+  }
+
+  public async repairRunAs(id: string, spaceId: string, request: KibanaRequest): Promise<void> {
+    await this.ensureInitialized();
+    return this.crudService.repairRunAs(id, spaceId, request);
   }
 
   public async getWorkflow(
     id: string,
     spaceId: string,
-    options?: { includeDeleted?: boolean }
+    options?: { includeDeleted?: boolean; runAsStatusFor?: KibanaRequest }
   ): Promise<WorkflowDetailDto | null> {
     await this.ensureInitialized();
     return this.crudService.getWorkflow(id, spaceId, options);
@@ -587,11 +592,11 @@ export class WorkflowsService {
 
   public async updateWorkflow(
     id: string,
-    workflow: Partial<EsWorkflow>,
+    workflow: UpdateWorkflowCommand,
     spaceId: string,
     request: KibanaRequest,
     options: { isManaged: boolean }
-  ): Promise<UpdatedWorkflowResponseDto> {
+  ): Promise<UpdatedWorkflowResponseDto & WorkflowSaveVisibility> {
     await this.ensureInitialized();
     return this.crudService.updateWorkflow(id, workflow, spaceId, request, options);
   }
@@ -601,7 +606,7 @@ export class WorkflowsService {
     eventId: string,
     spaceId: string,
     request: KibanaRequest
-  ): Promise<RestoreWorkflowVersionResponseDto> {
+  ): Promise<RestoreWorkflowVersionResponseDto & WorkflowSaveVisibility> {
     await this.ensureInitialized();
     return this.crudService.restoreWorkflowVersion(workflowId, eventId, spaceId, request);
   }
