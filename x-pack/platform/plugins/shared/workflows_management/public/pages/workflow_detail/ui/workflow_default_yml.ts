@@ -5,10 +5,10 @@
  * 2.0.
  */
 
-export const workflowDefaultYaml = `name: New workflow
+const defaultYaml = (owner: boolean) => `name: New workflow
 enabled: false
 description: This is a new workflow
-triggers:
+${owner ? 'settings:\n  run_as: owner\n' : ''}triggers:
   - type: manual
     inputs:
       - name: message
@@ -21,3 +21,6 @@ steps:
     with:
       message: "{{ inputs.message }}"
 `;
+
+export const workflowDefaultYaml = defaultYaml(false);
+export const workflowOwnerYaml = defaultYaml(true);
