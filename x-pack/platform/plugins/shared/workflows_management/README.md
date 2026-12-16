@@ -254,6 +254,9 @@ These routes use `access: internal` and are **not** included in the public OpenA
 
 ## Access and Run as
 
+See the [Run as technical design](dev_docs/run_as/README.md) for permission rules,
+credential storage, execution identity across triggers and open release decisions.
+
 `workflowsManagement.runAsModes.enabled` is off by default. When enabled, starting a blank
 workflow manually proposes `settings.run_as: owner` for an eligible creator. The API does
 not add `run_as` to YAML that omits it. Existing workflows are not migrated.
