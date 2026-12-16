@@ -1,293 +1,183 @@
-# Run as: workflow execution identity
+# Workflows: Run as Owner and Initiator
 
-**Design status:** Owner and Initiator are behind `workflowsManagement.runAsModes.enabled`,
-off by default. This document describes the design and its [release decisions](#rollout-and-open-decisions),
-not a change to the production default.
+**Epic:** [Configurable workflow execution identity · #15718](https://github.com/elastic/security-team/issues/15718) · **Flag:** `workflowsManagement.runAsModes.enabled` (off by default)
 
-Historically, a workflow ran with the permissions of its last editor. There are two parts to
-the fix. Service accounts let a workflow run independently of any person. The other part adds
-**Owner**, then makes **Initiator** explicit. This design covers the two user modes and a
-common way to choose and display all three identities. Service account provisioning and
-binding remain separate.
+[Rules](#the-rules) · [Save and execution flows](#how-it-works) · [Structural changes](#structural-changes) · [Decisions before rollout](#decisions-before-rollout)
 
-Suppose Alice creates a workflow, Bob starts it and Carol approves a step. Who can start it,
-whose permissions does it use, and who approved it?
+## The problem
 
-- **Owner:** Bob needs permission to start the workflow. Its steps run as Alice, before and
-  after Carol approves. Editing the steps does not make Bob the owner.
-- **Initiator:** Bob needs permission to start it and the steps run as Bob. Carol's approval
-  does not lend the workflow her permissions.
-- **Service account:** Bob can run a workflow already bound to an account without being able
-  to bind that account himself. The steps run as the account.
+Historically, editing a scheduled workflow could change whose permissions it ran with. Saving the schedule replaced its credential with the last editor's. A manual run of the same YAML used the caller's permissions.
 
-In all three cases history credits Bob with starting the run. The approval records Carol
-separately. A scheduled run has a trigger, not a human starter.
+There are two parts to the fix:
 
-## What the author chooses
+- [Service accounts](https://github.com/elastic/security-team/issues/19544) let a workflow run independently of a person. Provisioning and binding the account are separate work.
+- [Owner](https://github.com/elastic/security-team/issues/20786) makes the creator's identity stable across edits and triggers. [Initiator](https://github.com/elastic/security-team/issues/20785) makes running as the authenticated caller an explicit choice.
+
+This design adds the two user modes and defines [how authors choose among all three](https://github.com/elastic/security-team/issues/20784).
+
+## What we're building
 
 ```yaml
-name: Report execution identity
-enabled: true
 settings:
-  run_as: owner
-triggers:
-  - type: manual
-steps:
-  - name: report
-    type: console
-    with:
-      message: >-
-        Started by {{ execution.executedBy }}.
-        Ran as {{ execution.effectiveIdentity.username }}
-        ({{ execution.effectiveIdentity.mode }}).
+  run_as: owner          # the creator
+  # run_as: initiator    # the authenticated caller
+  # run_as: kibana/my-sa # an existing service account
 ```
 
-`settings.run_as` accepts `owner`, `initiator` or a service account ID. **Omitting it is
-not shorthand for Initiator.** Omission keeps legacy behavior. With the flag enabled, only
-the blank manual UI template proposes Owner for an eligible creator. The server does not
-inject a mode into an API request, import, copy or existing workflow.
+Omitting `run_as` preserves the trigger's existing behavior. It does **not** select Initiator. The server never adds a mode on create, bulk create, import or copy.
 
-### Access and identity are different settings
+### Access and Run as: two settings, one save
 
-**Access (ACL)** answers who may view, edit, run or manage this workflow in this space.
-`access_control` and `owner_id` live on the workflow document, outside YAML. A user needs
-both the appropriate space privilege and the workflow grant. A Viewer cannot run, an
-Executor can run, and an Editor can also change the steps. None of those grants alone
-confers `manage`.
+| | [Access (ACL)](https://github.com/elastic/security-team/issues/18215) | [Run as](https://github.com/elastic/security-team/issues/19581) |
+| --- | --- | --- |
+| Controls | Who can view, edit, run or manage this workflow | Whose permissions its steps use |
+| Stored in | `access_control` and `owner_id` on the workflow document | `settings.run_as` in YAML |
+| Export, import and copy | Grants stay in the source space | The choice travels, not the credential. `owner` refers to the creator of the new workflow. |
+| Changed by | A user with `manage` | An editor authorized for the destination mode |
 
-**Run as** answers whose permissions a step uses. The mode belongs in the YAML, but the
-creator, credentials and grants do not. Export carries the definition, including the mode
-or service account ID. Creating a new workflow by copying or importing it establishes a
-new creator. `owner` in Bob's copy means Bob, not Alice. Updating an existing workflow is
-not a transfer of ownership.
+The two settings need one save because choosing Owner delegates the creator's permissions to people who can run the workflow. Saving the YAML first and restricting access later would leave a previously public workflow runnable as its creator between writes.
 
-Previously the header opened Access control and the YAML picker only offered service
-accounts. The target is one **Access and Run as** panel from either entry point. Both
-edit the same draft. Apply stages the mode in YAML and sharing alongside it, preserving
-comments and unsaved steps. Cancel discards only the panel edits. Save persists both.
-The access-only route never rewrites the definition.
+| Entry point | Before | Proposed panel |
+| --- | --- | --- |
+| Header | ![Access control only](images/before_access.png) | ![Owner selected above the access list](images/after_owner.png) |
+| YAML editor | ![Service account picker](images/before_yaml.png) | ![All three modes and access in the YAML picker](images/after_yaml.png) |
 
-## Rules for changing a workflow
+These are layout prototypes. The Owner prototype predates the **Public** override below. Both entry points edit the same draft: **Apply** stages the YAML and access changes, **Cancel** discards the panel edits, and **Save** persists both.
 
-1. **Check the destination, not just whether the request contains `run_as`.** The server
-   compares the saved and proposed values. Only the creator can enter Owner or Initiator,
-   switch between them, or return from either to no `run_as`. An edit that keeps the same
-   value requires edit access, not another act of consent.
-   - Bob creates an Initiator workflow. Alice cannot switch it to Owner, even as an admin.
-   - Alice creates an Owner workflow. Bob cannot switch it to Initiator or remove `run_as`.
-     To let Bob change steps that run with her permissions, Alice grants him Editor access
-     or explicitly shares the workflow publicly.
-2. **Choosing Owner is consent.** Only the creator's save can establish the owner
-   credential. An editor's save cannot replace it with the editor's credential.
-   - Bob can change steps, including connector references. The design does not check on
-     every save that Bob could execute each connector directly. This is a delegation
-     decision, not a consequence of YAML validation. The panel warns Alice when she shares.
-3. **Entering Owner defaults to private; private is not required.** This applies on
-   creation and on a change into Owner. Previous public access is not consent to share.
-   - Alice can select Public in the same UI save. In the create, bulk-create item or update
-     API, send `"access_control": { "access_mode": "public", "entries": [] }` alongside
-     `yaml`. That choice applies to this workflow only. Every Workflows editor in the
-     space can then change steps that run as Alice. To share with named users in the UI,
-     save privately first, then add them.
-   - Later edits that stay in Owner preserve sharing. Changing sharing requires `manage`.
-     Bob cannot remove Alice or publish a private workflow just because he can edit it.
-4. **An editor with bind permission can select a service account.** Only Alice can
-   subsequently choose Owner or Initiator for her workflow.
-   - Today, removing a service account binding also requires `manage_security`. If Bob
-     binds the account and Alice lacks that privilege, neither can switch it back alone.
-     A rejected change keeps the binding and execution identity intact.
-   - **Follow-up:** when Security supports scoped unbinding, let the creator with edit
-     access remove this workflow's binding without `manage_security`. Verify removal and
-     the next run's identity. Do not leave a live binding behind.
-5. **Initiator requires an authenticated starter.** A schedule, event or alert action
-   cannot supply one. Reject incompatible definitions when creating, importing or updating,
-   including when adding a trigger to an existing Initiator workflow.
-6. **Never substitute another identity.** If Alice loses Workflows access, Bob's valid
-   grant is not enough. If her credential is missing, running as Bob is not a fallback.
+## The rules
 
-Administrators retain the existing ACL behavior: they can read and manage a private
-workflow, but need an explicit grant to edit or execute it. Granting themselves Editor
-does not make them the creator. Whether management should imply visibility of the
-definition is a separate ACL product decision.
+The [save check](../../server/services/workflow_run_as.ts) compares the old and proposed `run_as` **after** checking edit access. The [picker](../../../../../../../src/platform/packages/shared/kbn-workflows/common/run_as_permissions.ts) reports the available destinations for the current user.
 
-## Saving and activating Owner
+1. **Only the creator can select Owner or Initiator, switch between them, or clear either back to legacy behavior.**
+   - Bob creates an Initiator workflow. Alice cannot switch it to Owner, even if she manages its ACL.
+2. **An editor can change steps without taking ownership.** Selecting Owner is the creator's consent to use their permissions.
+   - On a private Owner workflow, Alice must grant Bob Editor access to let him change what runs as Alice. Executor lets him start it, not change it. Neither grant lets him publish it.
+   - Editing includes connector references. The design delegates the configured identity's permissions; it does not implement the [proposed per-connector check on save](https://github.com/elastic/security-team/issues/21299). Sharing must explain that delegation.
+3. **Entering Owner defaults to private, including on an existing public workflow.** Neither the previous public setting nor a previous list of editors counts as consent.
+   - To create it public, choose **Public** in that save or send `"access_control": { "access_mode": "public", "entries": [] }` alongside `yaml`. The same override works on a bulk-create item or update. In the UI, add named users after creation.
+   - Subsequent saves that stay in Owner preserve sharing. Administrators retain the existing ACL behavior: they can read and manage private workflows but need a grant to edit or run them. Changing admin visibility is an ACL follow-up.
+4. **An editor with bind permission can switch to a service account.** Only the creator can select a user mode again.
+   - Bob binds an account to Alice's workflow. Bob cannot select Owner for Alice. Today Alice also needs `manage_security` to remove the binding. If she lacks it, the save fails and the workflow stays bound.
+   - **Technical debt:** once Security supports scoped unbinding, remove that extra requirement for the creator. Verify the old binding is gone before running under the new identity. [Editing without changing a binding](https://github.com/elastic/security-team/issues/20787) is separate work.
+5. **Initiator requires an authenticated caller.** Reject schedules, events and alert actions on save, including when adding a trigger to an existing Initiator workflow. A missing or unusable identity never falls back to another one.
 
-An **activation** is one uninterrupted period in Owner mode. Alice enters Owner, leaves
-for a service account, then returns to Owner with identical YAML. The two definitions
-have the same hash but represent different grants of consent. Each activation gets a new
-UUID and credential. Ordinary edits within an activation keep its UUID.
+## How it works
 
-1. [Resolve the creator](../../server/services/workflow_identities.ts) from the authenticated
-   principal and profile. A principal that cannot own a workflow is different from a failed
-   lookup. An ambiguous lookup fails with 503 rather than silently creating an ownerless
-   public workflow. Never accept a caller-supplied creator.
-2. [Prepare the save](../../server/services/workflow_run_as.ts). Check edit, mode, trigger
-   and sharing permissions. On entry, generate `run_as_activation_id`, set the ACL owner
-   to the creator's profile and apply the private default unless access was supplied.
-   Clear the activation on exit.
-3. [Write the workflow](../../server/services/workflow_crud_service.ts). YAML, activation
-   and access are one document write. Updates use `version` and `if_last_updated_at` to
-   catch stale drafts, including access-only changes that leave the YAML version alone.
-   A conflict returns 409 and changes neither setting. See [concurrent writes](../occ_writes.md).
-4. **After the write**, [reconcile the credential](../../server/services/owner_credential_provider.ts).
-   Create it from Alice's request on entry, or invalidate the previous activation's
-   credential on exit. The workflow and Task Manager are **not** one transaction. If
-   provisioning fails, the definition stays saved but cannot run as Owner until repaired.
+### Saving Owner
 
-Disabling and re-enabling does not create a new activation. Soft deletion prevents new
-runs but retains the identity task. Purging the workflow removes it. A later workflow
-that reuses the same public ID has a different `workflowUid`.
+An **activation** is one uninterrupted period in Owner mode. Ordinary edits keep the activation. Leaving Owner ends it. Returning creates a new UUID and key, even if the YAML is identical.
 
-### Credential storage and repair
+```mermaid
+sequenceDiagram
+  participant UI as Editor
+  participant WF as Workflows
+  participant DB as Workflow index
+  participant TM as Task Manager
+  UI->>WF: Save YAML + optional access_control
+  WF->>WF: Verify creator, destination, triggers and sharing
+  WF->>DB: Write YAML, activation ID and ACL together
+  alt Stale draft
+    DB-->>WF: Conflict
+    WF-->>UI: 409, keep the draft
+  else Entered Owner
+    WF->>TM: Create disabled identity task from creator request
+    alt Credential created
+      WF-->>UI: Saved
+    else Provisioning failed
+      WF-->>UI: Saved, repair required
+    end
+  end
+```
 
-The temporary store is a disabled `workflow:owner-identity` Task Manager task. It never
-executes work. Its [ID](../../../../../../../src/platform/packages/shared/kbn-workflows/server/lib/owner_identity_task.ts)
-is `workflow:<workflowUid>:owner-identity:<activationId>`. Its parameters identify the
-workflow instance, activation, space and owner. Task Manager handles credential creation,
-encryption, selection and invalidation. Without it, Workflows would need to implement
-its own encrypted credential store.
+The [workflow write](../occ_writes.md) and [credential provisioning](../../server/services/owner_credential_provider.ts) are **not one transaction**. A conflict changes neither setting and creates no key. A failed provisioning attempt leaves a saved workflow that cannot run until its creator repairs it.
 
-[Task Manager's `getFakeRequestForTask(taskId, expected)`](../../../task_manager/server/lib/get_fake_request_for_task.ts)
-checks the expected task type and parameters and returns a scoped request, not a raw key.
-Without it, Workflows would need to choose between Elasticsearch and UIAM credentials
-and reconstruct the user profile itself.
-`TaskStore.getWithDecryptedApiKeys` reads the task and credentials together. Without it,
-a concurrent replacement could pair the checked task with a different version's credentials.
-Regeneration replaces the whole credential set so an old key cannot survive a partial refresh.
+| API signal | Recovery |
+| --- | --- |
+| `run_as_needs_repair` | Only the creator can [replace the current activation's key](../../server/api/routes/internal/repair_run_as.ts): `POST /internal/workflows/{id}/_repair_run_as` → `204`. No YAML edit. |
+| `run_as_error: missing_metadata` | Recover the creator or activation record. A new key cannot establish who consented. |
+| `run_as_error: access_denied` | Restore the owner's Workflows access in this space. |
+| `run_as_error: unavailable` | Retry the check. An unavailable check does not mean the key is invalid. |
 
-The intended replacement is the [shared credential service](https://github.com/elastic/kibana/issues/298026).
-Migration must preserve activation boundaries and move existing credentials before retiring
-the tasks. Both the management provider and execution-time request resolution use Task Manager today.
+### Starting a run
 
-- `run_as_needs_repair` means the creator can replace a missing or invalid credential
-  without changing YAML. [Repair](../../server/api/routes/internal/repair_run_as.ts) calls
-  `POST /internal/workflows/{id}/_repair_run_as` and returns 204 on success. The server
-  verifies the current activation again so a delayed repair cannot revive an old one.
-- `run_as_error` distinguishes `missing_metadata`, `access_denied` and `unavailable`.
-  Recover the owner metadata, restore access or retry the check, respectively. A new key
-  cannot fix those conditions.
+```mermaid
+flowchart TD
+  A["Authenticated start"] --> B{"Can the caller run this workflow?"}
+  B -->|No| D["Reject before creating a run"]
+  B -->|Yes| C{"Saved run_as"}
+  C -->|Owner| O{"Valid activation, creator access and key?"}
+  C -->|Initiator| I["Use authenticated caller"]
+  C -->|Service account| S["Use bound account"]
+  C -->|Omitted| L["Keep existing trigger behavior"]
+  O -->|No| D
+  O -->|Yes| R["Record starter and effective identity separately"]
+  I --> R
+  S --> R
+  L --> R
+```
 
-## Starting and continuing a run
+[`resolveRunRequest`](../../../workflows_execution_engine/server/lib/resolve_run_request.ts) keeps `starterRequest` for [admission](https://github.com/elastic/security-team/issues/16989), attribution and dispatch. Only `runRequest` supplies step permissions. Replacing the request globally would credit the owner with starting the run and recheck the wrong person in the queue.
 
-[The execution engine](../../../workflows_execution_engine/server/lib/resolve_run_request.ts)
-keeps `starterRequest` and `runRequest` separate. Simply replacing Bob's request with Alice's
-would change who gets credit, whose access the worker checks and how the run is dispatched.
+| Path | What changes |
+| --- | --- |
+| Manual, API and bulk | Resolve each item independently. [Owner](../../../workflows_execution_engine/server/lib/resolve_owner_request.ts) checks the saved definition, current activation, live Workflows execute privilege and key. [Initiator](../../../workflows_execution_engine/server/lib/resolve_initiator_request.ts) uses the authenticated caller. |
+| Editor test | Owner accepts the complete saved definition, even if disabled. Unsaved steps, single-step tests and debugging cannot use the owner's credential. |
+| [Queue](../../../workflows_execution_engine/server/execution_functions/run_workflow.ts) | Recheck the admitted profile against the current ACL. If a public workflow became private, the owner's access cannot stand in for the starter's. |
+| [Schedule](../../../workflows_execution_engine/server/lib/resolve_scheduled_run.ts) | No human starter. Skip a stale tick without creating a run. A current tick that fails the owner check records a failed execution. |
+| [Events and alerts](https://github.com/elastic/security-team/issues/20061) | Owner uses the saved identity. Run as does not grant [permission to receive events or see results](https://github.com/elastic/security-team/issues/20918). |
+| [Child workflow](https://github.com/elastic/security-team/issues/20917) | The parent's effective identity must be allowed to start the child. It is the caller for an Initiator child. An Owner child uses its own creator. Child version selection is separate. |
+| [Approval, retry and resume](https://github.com/elastic/security-team/issues/20704) | Continue the original task. [Record the responder](https://github.com/elastic/security-team/issues/20562) separately. If the owner loses access, an approval stays pending; a timed wake stops before the next step. |
 
-- **Manual, API and bulk starts.** Check the caller's space privilege and current ACL
-  first. Resolve each run independently, including queued items in a mixed batch.
-  [Owner](../../../workflows_execution_engine/server/lib/resolve_owner_request.ts) checks the
-  saved definition, current activation, creator profile, live Workflows execute privilege
-  in this space and stored credential. [Initiator](../../../workflows_execution_engine/server/lib/resolve_initiator_request.ts)
-  uses the authenticated starter. A scoped API key identifies its user as the starter.
-- **Editor tests.** Owner accepts the complete latest saved definition, including a saved
-  test of a disabled workflow. Unsaved changes, individual step tests, debugging and input
-  overrides that change step behavior cannot run under the owner's credential.
-- **Queue.** The [worker](../../../workflows_execution_engine/server/execution_functions/run_workflow.ts)
-  checks the admitted profile against current access. If Bob loses his grant while waiting,
-  Alice's access cannot admit him. An Owner run also has to match its original activation.
-- **Schedules.** The [recurring task](../../server/tasks/workflow_task_scheduler.ts) is
-  keyless in Owner mode. Its parameters include `definitionHash`, `workflowUid` and
-  `activationId`, not the last editor's credential. [Each tick](../../../workflows_execution_engine/server/lib/resolve_scheduled_run.ts)
-  must match all three. A stale tick is skipped; a current tick that cannot establish
-  owner access records a failed execution. Events and alert actions also use the saved
-  Owner identity, not the editor who enabled them.
-- **Child workflows.** The parent's effective user starts the child and must be allowed
-  to execute it. If Bob starts Alice's Owner parent, an Initiator child runs as Alice.
-  An Owner child created by Carol runs as Carol, provided Alice can start it.
-- **Approval and timed waits.** Continue the existing task, retaining its identity.
-  [Interactive resume](../../../workflows_execution_engine/server/execution_functions/resume_waiting_workflow_execution.ts)
-  rejects approval while Alice lacks access; the same pending approval can be retried
-  after restoration. A timed wake-up that fails its check stops before the next step.
-  An old execution never adopts a later activation's key. Carol appears in `resumedBy`
-  and the approval output's `respondedBy`, not in place of Bob or Alice.
+## Structural changes
 
-## What is stored and why
+### Workflow document and API
 
-### Workflow and API
-
-- `settings.run_as` is the portable definition choice. Without it, copying YAML loses the
-  author's choice of identity.
-- `run_as_owner: { profile_uid?, username, realm }` is the immutable creator record.
-  Without it, the server would have to infer identity from a reusable `createdBy` name
-  or the independently managed ACL owner, `owner_id`.
-- `run_as_activation_id` identifies the current Owner period. Without it, delayed cleanup,
-  repair, schedule ticks and paused runs could affect a later period with identical YAML.
-- `access_control` and `owner_id` describe sharing in this space. Without separate access
-  state, exporting a definition could carry grants intended only for its source space.
-- `run_as_permissions` gives the caller an `allowed` decision and optional `reason` for
-  `owner`, `initiator` and `service_account`. Without it, each picker would have to
-  reproduce server authorization. The server still enforces the rules on every write.
+| Field | What it stores | Why |
+| --- | --- | --- |
+| [`run_as_owner`](../../server/services/workflow_identities.ts) | Immutable `{ profile_uid?, username, realm }`, resolved by the server at creation. Ambiguous lookup returns 503. | Without it, the server would have to trust a reusable `createdBy` username or the reassignable ACL `owner_id`. |
+| `workflowUid` (existing) | The workflow instance, independent of the public ID. | Without it, a deleted and recreated workflow could inherit the old instance's identity task. |
+| `run_as_activation_id` | UUID written on entry to Owner and cleared on exit. | Without it, a delayed repair or cleanup could modify the credential from a later Owner period. |
+| `run_as_permissions` | Per-caller `{ allowed, reason? }` for each destination. | Without it, both UI entry points would have to duplicate server authorization. |
+| `if_last_updated_at` alongside `version` | The revision the editor loaded, including access-only changes. | Without it, a stale draft could overwrite a sharing change that did not bump the YAML version. |
 
 ### Execution record
 
-History is a snapshot, not a lookup of today's workflow settings. In the Alice/Bob/Carol
-example, the [stored execution](../../../workflows_execution_engine/server/lib/build_workflow_execution_document.ts)
-includes these fields at the start of the run (illustrative IDs):
+| [Stored field](../../../workflows_execution_engine/server/lib/build_workflow_execution_document.ts) | What it records | Why |
+| --- | --- | --- |
+| `triggeredBy`, `executedBy`, `executedByUser` | Trigger and starter. Scheduled Owner runs store `scheduled` and omit both user fields. | Without it, a timer could be attributed to the last editor. |
+| `effectiveIdentity` | User `{ type: 'user', mode, username, realm, profileUid?, activationId? }` or `{ type: 'service_account', id }`. Absent for legacy runs. | Without it, history would have to infer past permissions from today's workflow. |
+| `effectiveIdentity.mode` | `owner` or `initiator`. | Without it, the creator starting their own workflow looks identical in both modes. |
+| `effectiveIdentity.profileUid` | Effective user's profile, when available. | Without it, filtering by username can conflate different users. |
+| `effectiveIdentity.activationId` | Owner activation at admission. | Without it, a queued or paused execution could resume under a later grant. |
+| `admittedProfileUid` | Top-level, internal profile for private starts and delegated Owner starts, even when public. Unmapped and omitted from API responses. | Without it, the worker may only have the owner's request when it needs to recheck the starter. |
 
-```json
-{
-  "triggeredBy": "manual",
-  "executedBy": "u_bob",
-  "executedByUser": { "username": "bob", "name": "Bob", "profileUid": "u_bob" },
-  "admittedProfileUid": "u_bob",
-  "effectiveIdentity": {
-    "type": "user",
-    "mode": "owner",
-    "username": "alice",
-    "realm": "example",
-    "profileUid": "u_alice",
-    "activationId": "activation-1"
-  }
-}
-```
+The [execution index and data stream](../../../workflows_execution_engine/server/repositories/data_access_layer/mappings/workflow_executions_mappings.ts) map `mode`, `profileUid` and `activationId` as keywords under `effectiveIdentity`. The stream mapping version moves from 1 to 2 so existing streams pick up those fields. See [execution history and template variables](../../README.md#execution-identities-in-templates-and-history).
 
-- `triggeredBy`, `executedBy` and `executedByUser` describe the trigger and starter.
-  Without this distinction, a timer could be attributed to the last editor. A scheduled
-  Owner execution records `scheduled` and omits both starter fields.
-- `effectiveIdentity` describes whose permissions the steps used. Without it, Bob starting
-  Alice's workflow would look like Bob executing the steps. Service accounts retain
-  `{ type: 'service_account', id }`; legacy runs have no explicit identity.
-- `effectiveIdentity.mode` distinguishes `owner` from `initiator`. Without it, Alice
-  starting her own workflow looks identical in both modes.
-- `effectiveIdentity.profileUid` identifies the effective user's profile when available.
-  Without it, history filters would conflate users who shared a username over time.
-- `effectiveIdentity.activationId` pins an Owner execution to its original activation.
-  Without it, a queued or paused run could resume with a newly granted credential.
-- `admittedProfileUid` is a **top-level, internal** field. For private and delegated Owner
-  starts it preserves the profile admitted to run, even when the workflow starts public.
-  Without it, a workflow made private while queued could be checked against Alice instead
-  of Bob. It is unmapped and stripped from execution API responses.
+### Where the owner key lives
 
-The [execution mappings](../../../workflows_execution_engine/server/repositories/data_access_layer/mappings/workflow_executions_mappings.ts)
-index `mode`, `profileUid` and `activationId` as keywords **under `effectiveIdentity`**.
-The data stream mappings version moves from 1 to 2. Without explicit mappings these
-values could be stored but not searched. See [templates and history](../../README.md#execution-identities-in-templates-and-history)
-for the author-facing fields.
+| Component | Design | Why |
+| --- | --- | --- |
+| [Identity task](../../../../../../../src/platform/packages/shared/kbn-workflows/server/lib/owner_identity_task.ts) | Disabled `workflow:owner-identity` task, ID `workflow:<workflowUid>:owner-identity:<activationId>`. Parameters bind it to the workflow, activation, space and creator. | Without it, Workflows would need its own encrypted credential store and invalidation lifecycle. |
+| [Recurring schedule](../../server/tasks/workflow_task_scheduler.ts) | Keyless in Owner mode. Each tick must match `definitionHash`, `workflowUid` and `activationId`. | Without the activation check, leaving Owner and restoring identical YAML would make an old tick valid again. |
+| [`getFakeRequestForTask(taskId, expected)`](../../../task_manager/server/lib/get_fake_request_for_task.ts) | Task Manager checks the task type and parameters and returns a scoped request. | Without it, Workflows would have to handle decrypted keys and select between Elasticsearch and UIAM credentials. |
+| `TaskStore.getWithDecryptedApiKeys` | Reads the task and its credentials in one snapshot. Regeneration replaces the full key set. | Without it, a concurrent update could pair the checked task with another version's credentials. |
 
-## Rollout and open decisions
+Leaving Owner or purging the workflow invalidates the identity task. Disabling or soft-deleting it does not end the activation. Task Manager is temporary: move existing credentials to the [shared credential service](https://github.com/elastic/kibana/issues/298026) without changing activation boundaries.
 
-Mixed-version clusters and rollback determine the order of delivery. Older nodes can
-interpret any `run_as` value as a service account ID. Reserve the user-mode keywords and
-ship compatible execution readers first. Then introduce creator metadata, credential
-storage and writes. Reject unsupported start paths until each can honor the selected
-identity. Enable the new template last. Turning the flag off must not reinterpret saved
-workflows or silently run them as the caller.
+## Decisions before rollout
 
-Before enabling by default:
+| Decision | Current design and remaining gap |
+| --- | --- |
+| [Default and migration](https://github.com/elastic/security-team/issues/15718) | The epic calls for Owner on new workflows. Only the eligible blank manual UI template proposes Owner today. Confirm the scope and decide how existing definitions migrate. |
+| [Creator access and recovery](https://github.com/elastic/security-team/issues/20786) | A live Workflows privilege check does not establish that a stored key reflects later index privilege changes or account removal. Product and Security need to define revocation and recovery when the creator is unavailable. No automatic rotation today. |
+| [Delegated editing](https://github.com/elastic/security-team/issues/20787) | Review public sharing and connector delegation with Product Security. Confirm whether importing or copying Owner YAML counts as consent to create a key for the new creator. |
+| [Initiator coverage](https://github.com/elastic/security-team/issues/20785) | The story allows manual runs alongside a disabled schedule. Kibana has no per-trigger disable switch, so the design rejects any schedule. Confirm the supported callers, including agent calls. |
+| [Service account transitions](https://github.com/elastic/security-team/issues/21298) | Confirm the temporary unbind restriction until scoped removal is available. |
 
-- **Product and Security:** agree on revocation guarantees. Checking live Workflows access
-  does not guarantee that a stored key reflects every later change to index privileges
-  or account status. Automatic key rotation is not part of this design.
-- **Product and Security:** confirm delegated editing, including connectors and explicit
-  public sharing, and whether importing or copying Owner YAML is sufficient consent to
-  create a credential for the new creator.
-- **Product:** confirm the blank-template default, migration policy for legacy definitions,
-  the restriction on Initiator schedules and the temporary service account unbind limitation.
-- **Engineering:** verify mixed-version reads, rollback and the supported trigger paths.
-  Keep administrator visibility as an ACL follow-up. Do not treat a successful local
-  stateful run as Serverless or UIAM coverage.
+### Delivery order
 
-For local verification, use the [Run as Scout suites](../../test/scout_run_as) with the
-`run_as` server configuration. Check the starter in history, the effective identity
-reported by a real step and, for approvals, the recorded responder. A successful workflow
-status alone does not establish that it ran as the right person.
+Older nodes interpret any `run_as` value as a service account ID. Reserve the keywords and ship compatible readers before enabling writers. The flag gates new choices and key provisioning, not reads. Unsupported paths must reject the mode during mixed-version operation and rollback.
+
+1. **Foundation:** [mode guard](https://github.com/elastic/kibana/pull/310939), [execution schema](https://github.com/elastic/security-team/issues/21294), [starter separation](https://github.com/elastic/security-team/issues/21295), [Task Manager](https://github.com/elastic/kibana/pull/310940) and [creator metadata](https://github.com/elastic/security-team/issues/21297).
+2. **Execution:** [save and repair](https://github.com/elastic/security-team/issues/21298), [Owner starts](https://github.com/elastic/security-team/issues/21300), [schedules and resume](https://github.com/elastic/security-team/issues/21301), then [Initiator](https://github.com/elastic/security-team/issues/21302).
+3. **Authoring and release:** [shared panel](https://github.com/elastic/security-team/issues/21303), [history](https://github.com/elastic/security-team/issues/21304) and [template default](https://github.com/elastic/security-team/issues/21305). Verify [cross-trigger behavior](https://github.com/elastic/security-team/issues/19711), Serverless/UIAM and rollback before enabling by default. The [Scout suites](../../test/scout_run_as) exercise the flag locally.
