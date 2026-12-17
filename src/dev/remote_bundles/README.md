@@ -146,4 +146,4 @@ Worker bundle boundary violation(s):
 
 ---
 
-[Live tests, timings & reproduction](./compare/README.md)
+[Phase 2 deep dive (`PHASE_2.md`)](./PHASE_2.md) · [Live tests, timings & reproduction](./compare/README.md)
