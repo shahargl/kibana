@@ -35,7 +35,7 @@ export class SetTitleStep implements RemoteWorkflowStep {
 
 ## 2. The idea — Next.js-style directives (`'use worker'` / `'use coordinator'`)
 
-Move remoting knowledge **out of step contributors** and onto the teams that own each side of the boundary:
+Most Kibana developers just want to build a feature (like adding a workflow step) without learning worker threads, remote manifests, DI tokens, or RPC wiring. Borrowing Next.js's `'use client'` / `'use server'` model lets us **pay the remoting complexity once at the boundary instead of on every step**: the platform/product team declares what runs in workers, the plugin owner declares which APIs stay on the coordinator, and step contributors write ordinary code that works the same locally and remotely — with no second registration to drift out of sync.
 
 | Role | Owns | Writes |
 | --- | --- | --- |
@@ -47,7 +47,9 @@ Move remoting knowledge **out of step contributors** and onto the teams that own
 
 ## 3. How it looks in practice
 
-### A. Adding the next step (N+1) — `cases.markReviewed`
+These are **three separate user stories** owned by different teams at very different frequencies: everyday step contributors adding a step (**A**), the Workflows team setting up the extension point once (**B**), and the Cases team occasionally exposing a new client API (**C**).
+
+### A. Step contributor (everyday): adding the next step (`cases.markReviewed`)
 
 We added a brand-new step ([`mark_reviewed.ts`](../../../x-pack/platform/plugins/shared/cases/server/workflows/steps/mark_reviewed.ts)) using the existing `bulkUpdate` operation. The entire registration in [`workflows/registry.ts`](../../../x-pack/platform/plugins/shared/cases/server/workflows/registry.ts#L24-L28):
 
@@ -64,7 +66,7 @@ We added a brand-new step ([`mark_reviewed.ts`](../../../x-pack/platform/plugins
 - Across Cases, **31 of 33 step wrappers were deleted** (2 exceptions remain: `addAttachments` and `createCaseFromTemplate`, which don't fit the uniform `factory(getClient)` signature).
 - Same pattern verified on a second plugin (`alerting_v2`).
 
-### B. `'use worker'` — how one list feeds local + worker
+### B. Workflows team (one-time): `'use worker'` so one list feeds local + worker
 
 Workflows marks its registration helper once; the bundler discovers steps from it and Cases's single [`createCasesWorker`](../../../x-pack/platform/plugins/shared/cases/server/remote/run_cases_step.ts#L21-L53) adapter wraps any step factory on demand:
 
@@ -76,7 +78,7 @@ export function defineWorkerSteps(registry) {
 }
 ```
 
-### C. `'use coordinator'` — exposing a client operation (once per API, not per step)
+### C. Cases team (only when a new API is needed): `'use coordinator'`
 
 ```ts
 // BEFORE: handwritten worker proxy + coordinator method + token interface
