@@ -1,12 +1,17 @@
-# Adding a Cases step: before vs. after
+# Remotable: before vs. after
 
-Same `cases.setTitle` handler. Here's what you write **besides the handler**.
+## `'use worker'` — one registration instead of two
 
-| [Before](https://github.com/elastic/kibana/pull/309820) | [After](../../../x-pack/platform/plugins/shared/cases/server/workflows/registry.ts#L104-L108) |
-| --- | --- |
-| Register the step locally | Register it once for local and worker execution |
-| Write a [worker class](https://github.com/shahargl/kibana/blob/dc977843cc76/x-pack/platform/plugins/shared/cases/server/remote/set_title_step.ts#L17-L22) | Reuse the [shared Cases adapter](../../../x-pack/platform/plugins/shared/cases/server/remote/run_cases_step.ts#L21-L53) |
-| Register the class in the [remote manifest](https://github.com/shahargl/kibana/blob/dc977843cc76/x-pack/platform/plugins/shared/cases/server/remote/index.ts#L124-L129) | No manifest edit |
+**Workflows** marks its [registration helper](../../platform/plugins/shared/workflows_extensions/server/step_registry/worker_step.ts#L25-L35) once so the worker build can discover steps:
+
+```ts
+export function defineWorkerSteps(registry) {
+  'use worker';
+  // ...
+}
+```
+
+**Step author:** same `cases.setTitle` handler. The [shared Cases adapter](../../../x-pack/platform/plugins/shared/cases/server/remote/run_cases_step.ts#L21-L53) replaces the [per-step class](https://github.com/shahargl/kibana/blob/dc977843cc76/x-pack/platform/plugins/shared/cases/server/remote/set_title_step.ts#L17-L22).
 
 ```diff
 - // workflows/registry.ts — local only
@@ -37,5 +42,26 @@ Same `cases.setTitle` handler. Here's what you write **besides the handler**.
 **Next step:** `cases.markReviewed` reused `bulkUpdate`. We added the [step](../../../x-pack/platform/plugins/shared/cases/server/workflows/steps/mark_reviewed.ts)
 and [one registration](../../../x-pack/platform/plugins/shared/cases/server/workflows/registry.ts#L24-L28). **Zero edits under `server/remote/`.**
 
-**New client operation?** Cases still adds a [handler](../../../x-pack/platform/plugins/shared/cases/server/remote/client_operations_source.ts#L25)
-and an [RPC name](../../../x-pack/platform/plugins/shared/cases/server/remote/client_operations_provider.ts#L17) instead of writing both sides of the RPC.
+## `'use coordinator'` — expose a client operation once, reuse it across steps
+
+**Cases** declares [what runs on the coordinator](../../../x-pack/platform/plugins/shared/cases/server/remote/client_operations_source.ts#L8-L25). The [shared provider](../../core/packages/remote/common/src/coordinator_directives.ts) builds both sides of the RPC.
+
+```diff
+- // Worker proxy
+- bulkUpdate: (...args) => restoreCasesErrorName(api.caseBulkUpdate(scopeId, args)),
+-
+- // Coordinator method
+- caseBulkUpdate(scopeId, args) {
+-   return this.#call(scopeId, 'cases.bulkUpdate', args, (client) =>
+-     client.cases.bulkUpdate(...args)
+-   );
+- }
++ // client_operations_source.ts
++ 'use coordinator';
++ export const cases = {
++   bulkUpdate: (client, ...args) => client.cases.bulkUpdate(...args),
++ };
++
++ // client_operations_provider.ts — still explicit
++ bulkUpdate: 'caseBulkUpdate',
+```
