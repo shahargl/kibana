@@ -1,35 +1,58 @@
-# Should step authors need to know where their code runs?
+# `@remotable` DX PoC: Directives over Wrappers
 
-## 1. Current PoC: register the same step twice
+Builds on [PR #309820](https://github.com/elastic/kibana/pull/309820) (same worker runtime and scheduling, different developer-facing API).
 
-In the [original PoC](https://github.com/elastic/kibana/pull/309820), registering `cases.setTitle` locally doesn't make it available in a worker.
-Someone on the Cases team also has to write a [wrapper](https://github.com/shahargl/kibana/blob/dc977843cc76/x-pack/platform/plugins/shared/cases/server/remote/set_title_step.ts#L17-L22) and [register it separately](https://github.com/shahargl/kibana/blob/dc977843cc76/x-pack/platform/plugins/shared/cases/server/remote/index.ts#L124-L129).
+---
+
+## 1. Current PoC — why it's a DX problem
+
+In the original PoC, **every step contributor has to think about local vs. remote execution**:
+
+1. **Every step is written and registered twice.** Adding a step like `cases.setTitle` means registering it locally, then also writing a [worker wrapper class](https://github.com/shahargl/kibana/blob/dc977843cc76/x-pack/platform/plugins/shared/cases/server/remote/set_title_step.ts#L17-L22) and registering it again in [`remote/index.ts`](https://github.com/shahargl/kibana/blob/dc977843cc76/x-pack/platform/plugins/shared/cases/server/remote/index.ts#L124-L129). Cases ended up with **33 near-identical wrapper files**.
+2. **Every coordinator client call is hand-wired in 3 places.** Exposing `cases.bulkUpdate` to workers requires a typed token interface, a [coordinator method](https://github.com/shahargl/kibana/blob/dc977843cc76/x-pack/platform/plugins/shared/cases/server/remote/client_operations.ts#L119-L125), and a [worker proxy](https://github.com/shahargl/kibana/blob/dc977843cc76/x-pack/platform/plugins/shared/cases/server/remote/create_workflow_client.ts#L36).
 
 ```ts
-// The wrapper just calls the existing step (simplified).
-class SetTitleStep {
+// BEFORE: required on top of your normal step + local registration
+
+// 1. remote/set_title_step.ts (repeated 33x, once per step)
+export class SetTitleStep implements RemoteWorkflowStep {
+  constructor(@inject(CasesClientOperationsToken) private readonly api: CasesClientOperationsApi) {}
   async run(...args) {
     return runCasesStep(this.api, setTitleStepDefinition, ...args);
   }
 }
+
+// 2. remote/index.ts (second registration — easy to forget)
+{
+  kind: WorkflowStepKind,
+  stepType: 'cases.setTitle',
+  modulePath: require.resolve('./set_title_step'),
+  exportName: 'SetTitleStep',
+}
 ```
 
-For `setStatus`, repeat with `setStatusStepDefinition`. Forget the second registration and the step works locally but is missing from the worker.
+---
 
-## 2. Idea: borrow Next.js's `use client` / `use server` convention
+## 2. The idea — Next.js-style directives (`'use worker'` / `'use coordinator'`)
 
-Instead of teaching every step author how to wire up a worker, let the teams that own each side declare what runs where:
+Move remoting knowledge **out of step contributors** and onto the teams that own each side of the boundary:
 
-- **Workflows** puts `'use worker'` on its [registration helper](../../platform/plugins/shared/workflows_extensions/server/step_registry/worker_step.ts#L25-L35). The worker build reads the same list of steps as local execution.
-- **Cases** puts `'use coordinator'` on its [client operations](../../../x-pack/platform/plugins/shared/cases/server/remote/client_operations_source.ts#L8-L25). The worker can ask Kibana to update a case, while the actual Cases client stays in Kibana.
+| Role | Owns | Writes |
+| --- | --- | --- |
+| **Workflows team** | How steps execute in workers | `'use worker'` once on [`defineWorkerSteps`](../../platform/plugins/shared/workflows_extensions/server/step_registry/worker_step.ts#L25-L36) |
+| **Cases team (plugin owner)** | What APIs cross the boundary | `'use coordinator'` on [`client_operations_source.ts`](../../../x-pack/platform/plugins/shared/cases/server/remote/client_operations_source.ts#L8-L25) + [one shared adapter](../../../x-pack/platform/plugins/shared/cases/server/remote/run_cases_step.ts#L21-L53) |
+| **Step contributor (N+1 step)** | Step business logic | Normal step + **one registration**. No wrappers, no directives, no `server/remote/` edits. |
 
-Cases still writes [one shared adapter](../../../x-pack/platform/plugins/shared/cases/server/remote/run_cases_step.ts#L21-L53). It replaced 31 per-step wrappers.
+---
 
-## 3. In practice: add `cases.markReviewed`
+## 3. How it looks in practice
 
-We wrote the [step](../../../x-pack/platform/plugins/shared/cases/server/workflows/steps/mark_reviewed.ts) using the existing `bulkUpdate` operation and [registered it once](../../../x-pack/platform/plugins/shared/cases/server/workflows/registry.ts#L24-L28):
+### A. Adding the next step (N+1) — `cases.markReviewed`
+
+We added a brand-new step ([`mark_reviewed.ts`](../../../x-pack/platform/plugins/shared/cases/server/workflows/steps/mark_reviewed.ts)) using the existing `bulkUpdate` operation. The entire registration in [`workflows/registry.ts`](../../../x-pack/platform/plugins/shared/cases/server/workflows/registry.ts#L24-L28):
 
 ```ts
+// AFTER: single registration used by BOTH local execution and the worker bundle
 {
   stepType: 'cases.markReviewed',
   modulePath: require.resolve('./steps/mark_reviewed'),
@@ -37,4 +60,51 @@ We wrote the [step](../../../x-pack/platform/plugins/shared/cases/server/workflo
 }
 ```
 
-That same entry works locally and in the worker. **The step author wrote no wrapper, added no directives and touched no remote files.**
+- **Zero files touched under `server/remote/`.**
+- Across Cases, **31 of 33 step wrappers were deleted** (2 exceptions remain: `addAttachments` and `createCaseFromTemplate`, which don't fit the uniform `factory(getClient)` signature).
+- Same pattern verified on a second plugin (`alerting_v2`).
+
+### B. `'use worker'` — how one list feeds local + worker
+
+Workflows marks its registration helper once; the bundler discovers steps from it and Cases's single [`createCasesWorker`](../../../x-pack/platform/plugins/shared/cases/server/remote/run_cases_step.ts#L21-L53) adapter wraps any step factory on demand:
+
+```ts
+// workflows_extensions — written once by Workflows
+export function defineWorkerSteps(registry) {
+  'use worker';
+  // ...
+}
+```
+
+### C. `'use coordinator'` — exposing a client operation (once per API, not per step)
+
+```ts
+// BEFORE: handwritten worker proxy + coordinator method + token interface
+// worker:      bulkUpdate: (...args) => restoreCasesErrorName(api.caseBulkUpdate(scopeId, args))
+// coordinator: caseBulkUpdate(scopeId, args) { return this.#call(scopeId, ..., (c) => c.cases.bulkUpdate(...args)); }
+
+// AFTER: declare the allowed operation once; shared provider wires both sides of the RPC
+// client_operations_source.ts
+'use coordinator';
+export const cases = {
+  bulkUpdate: (client, ...args) => client.cases.bulkUpdate(...args),
+};
+
+// client_operations_provider.ts (explicit RPC name mapping)
+export const bindings = { cases: { bulkUpdate: 'caseBulkUpdate' } } as const;
+```
+
+---
+
+### Where we should push DX next (not built yet)
+
+This PoC proves the responsibility split, **not** the final ergonomics — most of today's savings come from a shared adapter + single registry, and `modulePath`/`exportName` strings are a regression from normal TypeScript imports.
+
+Next step if we invest in compiler support:
+1. Keep normal typed registration (`registerStep(setTitleStepDefinition)`) — compiler derives worker entries automatically.
+2. Turn `'use coordinator'` exports into RPC calls directly — no separate `bindings` map or plugin adapter.
+3. Fail at build time with a clear import chain when a worker imports something coordinator-only.
+
+---
+
+[Full diff vs. original PoC](https://github.com/shahargl/kibana/commit/1ec341cad1b6227a7d4f69c839fa32ea4bbbe3ca) · [Live tests, timings & reproduction](./compare/README.md)
