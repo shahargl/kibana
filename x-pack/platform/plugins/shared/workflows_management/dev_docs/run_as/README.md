@@ -2,7 +2,7 @@
 
 **Epic:** [Configurable workflow execution identity · #15718](https://github.com/elastic/security-team/issues/15718) · **Flag:** `workflowsManagement.runAsModes.enabled` (off by default)
 
-[Rules](#the-rules) · [Save and execution flows](#how-it-works) · [Structural changes](#structural-changes) · [Decisions before rollout](#decisions-before-rollout)
+[Reviewer guide: tickets, PRs and code paths](review/README.md) · [Rules](#the-rules) · [Save and execution flows](#how-it-works) · [Structural changes](#structural-changes) · [Decisions before rollout](#decisions-before-rollout)
 
 ## The problem
 
