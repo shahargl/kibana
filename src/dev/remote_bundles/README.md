@@ -1,13 +1,33 @@
-# Remotable: before vs. after
+# Should step authors need to know where their code runs?
 
-## 1. Adding the next step (N+1)
+## 1. Current PoC: register the same step twice
 
-**Before:** write the step, register it locally, write a worker class, register that class in the remote manifest.
+In the [original PoC](https://github.com/elastic/kibana/pull/309820), registering `cases.setTitle` locally doesn't make it available in a worker.
+Someone on the Cases team also has to write a [wrapper](https://github.com/shahargl/kibana/blob/dc977843cc76/x-pack/platform/plugins/shared/cases/server/remote/set_title_step.ts#L17-L22) and [register it separately](https://github.com/shahargl/kibana/blob/dc977843cc76/x-pack/platform/plugins/shared/cases/server/remote/index.ts#L124-L129).
 
-**After:** write the step and register it once.
+```ts
+// The wrapper just calls the existing step (simplified).
+class SetTitleStep {
+  async run(...args) {
+    return runCasesStep(this.api, setTitleStepDefinition, ...args);
+  }
+}
+```
 
-We added [`cases.markReviewed`](../../../x-pack/platform/plugins/shared/cases/server/workflows/steps/mark_reviewed.ts) using the existing `bulkUpdate` operation.
-This was the [entire registration](../../../x-pack/platform/plugins/shared/cases/server/workflows/registry.ts#L24-L28):
+For `setStatus`, repeat with `setStatusStepDefinition`. Forget the second registration and the step works locally but is missing from the worker.
+
+## 2. Idea: borrow Next.js's `use client` / `use server` convention
+
+Instead of teaching every step author how to wire up a worker, let the teams that own each side declare what runs where:
+
+- **Workflows** puts `'use worker'` on its [registration helper](../../platform/plugins/shared/workflows_extensions/server/step_registry/worker_step.ts#L25-L35). The worker build reads the same list of steps as local execution.
+- **Cases** puts `'use coordinator'` on its [client operations](../../../x-pack/platform/plugins/shared/cases/server/remote/client_operations_source.ts#L8-L25). The worker can ask Kibana to update a case, while the actual Cases client stays in Kibana.
+
+Cases still writes [one shared adapter](../../../x-pack/platform/plugins/shared/cases/server/remote/run_cases_step.ts#L21-L53). It replaced 31 per-step wrappers.
+
+## 3. In practice: add `cases.markReviewed`
+
+We wrote the [step](../../../x-pack/platform/plugins/shared/cases/server/workflows/steps/mark_reviewed.ts) using the existing `bulkUpdate` operation and [registered it once](../../../x-pack/platform/plugins/shared/cases/server/workflows/registry.ts#L24-L28):
 
 ```ts
 {
@@ -17,68 +37,4 @@ This was the [entire registration](../../../x-pack/platform/plugins/shared/cases
 }
 ```
 
-**No edits under `server/remote/`. No directives in the step.**
-
-## 2. `'use worker'` — how one registration serves both paths
-
-**Workflows** marks its [registration helper](../../platform/plugins/shared/workflows_extensions/server/step_registry/worker_step.ts#L25-L35) once so the worker build can discover steps:
-
-```ts
-export function defineWorkerSteps(registry) {
-  'use worker';
-  // ...
-}
-```
-
-**Cases** replaced 31 handwritten worker classes with [one shared adapter](../../../x-pack/platform/plugins/shared/cases/server/remote/run_cases_step.ts#L21-L53).
-Here's what changed for [`cases.setTitle`](https://github.com/shahargl/kibana/blob/dc977843cc76/x-pack/platform/plugins/shared/cases/server/remote/set_title_step.ts#L17-L22). The handler stayed the same.
-
-```diff
-- // workflows/registry.ts — local only
-- setTitleStepDefinition,
--
-- // remote/set_title_step.ts — wrapper (types omitted)
-- class SetTitleStep {
--   async run(...args) {
--     return runCasesStep(this.api, setTitleStepDefinition, ...args);
--   }
-- }
--
-- // remote/index.ts — worker only
-- {
--   kind: WorkflowStepKind,
--   stepType: 'cases.setTitle',
--   modulePath: require.resolve('./set_title_step'),
--   exportName: 'SetTitleStep',
-- }
-+ // workflows/registry.ts — local + worker
-+ {
-+   stepType: 'cases.setTitle',
-+   modulePath: require.resolve('./steps/simple_steps'),
-+   exportName: 'setTitleStepDefinition',
-+ }
-```
-
-## 3. `'use coordinator'` — what if the step needs a new client operation?
-
-**Cases** declares the [operation](../../../x-pack/platform/plugins/shared/cases/server/remote/client_operations_source.ts#L8-L25) and its [RPC name](../../../x-pack/platform/plugins/shared/cases/server/remote/client_operations_provider.ts#L17) once. The [shared provider](../../core/packages/remote/common/src/coordinator_directives.ts) builds both sides of the RPC.
-
-```diff
-- // Worker proxy
-- bulkUpdate: (...args) => restoreCasesErrorName(api.caseBulkUpdate(scopeId, args)),
--
-- // Coordinator method
-- caseBulkUpdate(scopeId, args) {
--   return this.#call(scopeId, 'cases.bulkUpdate', args, (client) =>
--     client.cases.bulkUpdate(...args)
--   );
-- }
-+ // client_operations_source.ts
-+ 'use coordinator';
-+ export const cases = {
-+   bulkUpdate: (client, ...args) => client.cases.bulkUpdate(...args),
-+ };
-+
-+ // client_operations_provider.ts — still explicit
-+ bulkUpdate: 'caseBulkUpdate',
-```
+That same entry works locally and in the worker. **The step author wrote no wrapper, added no directives and touched no remote files.**
