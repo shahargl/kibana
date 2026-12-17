@@ -30,7 +30,7 @@ Omitting `run_as` preserves the trigger's existing behavior. It does **not** sel
 
 | | [Access (ACL)](https://github.com/elastic/security-team/issues/18215) | [Run as](https://github.com/elastic/security-team/issues/19581) |
 | --- | --- | --- |
-| Controls | Who can view, edit, run or manage this workflow | Whose permissions its steps use |
+| Controls | Who can view, edit, run or manage this workflow | The workflow's execution identity |
 | Stored in | `access_control` and `owner_id` on the workflow document | `settings.run_as` in YAML |
 | Export, import and copy | Grants stay in the source space | The choice travels, not the credential. `owner` refers to the creator of the new workflow. |
 | Changed by | A user with `manage` | An editor authorized for the destination mode |
@@ -116,7 +116,7 @@ flowchart TD
   L --> R
 ```
 
-[`resolveRunRequest`](../../../workflows_execution_engine/server/lib/resolve_run_request.ts) keeps `starterRequest` for [admission](https://github.com/elastic/security-team/issues/16989), attribution and dispatch. Only `runRequest` supplies step permissions. Replacing the request globally would credit the owner with starting the run and recheck the wrong person in the queue.
+[`resolveRunRequest`](../../../workflows_execution_engine/server/lib/resolve_run_request.ts) keeps `starterRequest` for [admission](https://github.com/elastic/security-team/issues/16989), attribution and dispatch. Only `runRequest` supplies the workflow's execution identity. Replacing the request globally would credit the owner with starting the run and recheck the wrong person in the queue.
 
 | Path | What changes |
 | --- | --- |
@@ -149,7 +149,7 @@ flowchart TD
 | `effectiveIdentity.mode` | `owner` or `initiator`. | Without it, the creator starting their own workflow looks identical in both modes. |
 | `effectiveIdentity.profileUid` | Effective user's profile, when available. | Without it, filtering by username can conflate different users. |
 | `effectiveIdentity.activationId` | Owner activation at admission. | Without it, a queued or paused execution could resume under a later grant. |
-| `admittedProfileUid` | Top-level, internal profile for private starts and delegated Owner starts, even when public. Unmapped and omitted from API responses. | Without it, the worker may only have the owner's request when it needs to recheck the starter. |
+| `admittedProfileUid` | Top-level, internal profile for private starts and all explicit user-mode (`owner` / `initiator`) starts, including public and scheduled Owner runs. Unmapped and omitted from API responses. | Without it, the worker may only have the owner's request when it needs to recheck the starter. |
 
 The [execution index and data stream](../../../workflows_execution_engine/server/repositories/data_access_layer/mappings/workflow_executions_mappings.ts) map `mode`, `profileUid` and `activationId` as keywords under `effectiveIdentity`. The stream mapping version moves from 1 to 2 so existing streams pick up those fields. See [execution history and template variables](../../README.md#execution-identities-in-templates-and-history).
 
@@ -160,7 +160,7 @@ The [execution index and data stream](../../../workflows_execution_engine/server
 | [Identity task](../../../../../../../src/platform/packages/shared/kbn-workflows/server/lib/owner_identity_task.ts) | Disabled `workflow:owner-identity` task, ID `workflow:<workflowUid>:owner-identity:<activationId>`. Parameters bind it to the workflow, activation, space and creator. | Without it, Workflows would need its own encrypted credential store and invalidation lifecycle. |
 | [Recurring schedule](../../server/tasks/workflow_task_scheduler.ts) | Keyless in Owner mode. Each tick must match `definitionHash`, `workflowUid` and `activationId`. | Without the activation check, leaving Owner and restoring identical YAML would make an old tick valid again. |
 | [`getFakeRequestForTask(taskId, expected)`](../../../task_manager/server/lib/get_fake_request_for_task.ts) | Task Manager checks the task type and parameters and returns a scoped request. | Without it, Workflows would have to handle decrypted keys and select between Elasticsearch and UIAM credentials. |
-| `TaskStore.getWithDecryptedApiKeys` | Reads the task and its credentials in one snapshot. Regeneration replaces the full key set. | Without it, a concurrent update could pair the checked task with another version's credentials. |
+| `TaskStore` (`getWithDecryptedApiKeys` & regeneration) | Reads the task and its decrypted credentials in one snapshot. `regenerateApiKey` replaces the full key set. | Without it, a concurrent update could pair the checked task with another version's credentials. |
 
 Leaving Owner or purging the workflow invalidates the identity task. Disabling or soft-deleting it does not end the activation. Task Manager is temporary: move existing credentials to the [shared credential service](https://github.com/elastic/kibana/issues/298026) without changing activation boundaries.
 
