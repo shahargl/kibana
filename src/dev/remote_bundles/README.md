@@ -1,6 +1,25 @@
 # Remotable: before vs. after
 
-## `'use worker'` — one registration instead of two
+## 1. Adding the next step (N+1)
+
+**Before:** write the step, register it locally, write a worker class, register that class in the remote manifest.
+
+**After:** write the step and register it once.
+
+We added [`cases.markReviewed`](../../../x-pack/platform/plugins/shared/cases/server/workflows/steps/mark_reviewed.ts) using the existing `bulkUpdate` operation.
+This was the [entire registration](../../../x-pack/platform/plugins/shared/cases/server/workflows/registry.ts#L24-L28):
+
+```ts
+{
+  stepType: 'cases.markReviewed',
+  modulePath: require.resolve('./steps/mark_reviewed'),
+  exportName: 'markReviewedStepDefinition',
+}
+```
+
+**No edits under `server/remote/`. No directives in the step.**
+
+## 2. `'use worker'` — how one registration serves both paths
 
 **Workflows** marks its [registration helper](../../platform/plugins/shared/workflows_extensions/server/step_registry/worker_step.ts#L25-L35) once so the worker build can discover steps:
 
@@ -11,7 +30,8 @@ export function defineWorkerSteps(registry) {
 }
 ```
 
-**Step author:** same `cases.setTitle` handler. The [shared Cases adapter](../../../x-pack/platform/plugins/shared/cases/server/remote/run_cases_step.ts#L21-L53) replaces the [per-step class](https://github.com/shahargl/kibana/blob/dc977843cc76/x-pack/platform/plugins/shared/cases/server/remote/set_title_step.ts#L17-L22).
+**Cases** replaced 31 handwritten worker classes with [one shared adapter](../../../x-pack/platform/plugins/shared/cases/server/remote/run_cases_step.ts#L21-L53).
+Here's what changed for [`cases.setTitle`](https://github.com/shahargl/kibana/blob/dc977843cc76/x-pack/platform/plugins/shared/cases/server/remote/set_title_step.ts#L17-L22). The handler stayed the same.
 
 ```diff
 - // workflows/registry.ts — local only
@@ -39,12 +59,9 @@ export function defineWorkerSteps(registry) {
 + }
 ```
 
-**Next step:** `cases.markReviewed` reused `bulkUpdate`. We added the [step](../../../x-pack/platform/plugins/shared/cases/server/workflows/steps/mark_reviewed.ts)
-and [one registration](../../../x-pack/platform/plugins/shared/cases/server/workflows/registry.ts#L24-L28). **Zero edits under `server/remote/`.**
+## 3. `'use coordinator'` — what if the step needs a new client operation?
 
-## `'use coordinator'` — expose a client operation once, reuse it across steps
-
-**Cases** declares [what runs on the coordinator](../../../x-pack/platform/plugins/shared/cases/server/remote/client_operations_source.ts#L8-L25). The [shared provider](../../core/packages/remote/common/src/coordinator_directives.ts) builds both sides of the RPC.
+**Cases** declares the [operation](../../../x-pack/platform/plugins/shared/cases/server/remote/client_operations_source.ts#L8-L25) and its [RPC name](../../../x-pack/platform/plugins/shared/cases/server/remote/client_operations_provider.ts#L17) once. The [shared provider](../../core/packages/remote/common/src/coordinator_directives.ts) builds both sides of the RPC.
 
 ```diff
 - // Worker proxy
