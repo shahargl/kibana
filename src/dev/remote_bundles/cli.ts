@@ -9,13 +9,25 @@
 
 import { resolve } from 'node:path';
 import { buildRemoteBundle } from './build';
+import { validateCoordinators } from './coordinator_directives';
 import { discoverRemoteManifests } from './discover';
+import { readRemoteManifest } from './manifest';
 
 const main = async (): Promise<void> => {
   const [id = 'workflows', directory = '.scratch/runner-poc/bundle'] = process.argv.slice(2);
-  if (id !== 'workflows') throw new Error(`Unknown registered graph: ${id}`);
+  if (id !== 'workflows' && id !== '--check' && id !== '--generate-only') {
+    throw new Error(`Unknown registered graph: ${id}`);
+  }
+  const manifests = discoverRemoteManifests(process.cwd());
+  if (id !== 'workflows') {
+    validateCoordinators(manifests);
+    const entries = manifests.flatMap((path) => readRemoteManifest(path).contributions);
+    const adapted = entries.filter(({ adapter }) => adapter);
+    process.stdout.write(`${JSON.stringify({ manifests: manifests.length, adapted }, null, 2)}\n`);
+    return;
+  }
   const result = await buildRemoteBundle({
-    manifests: discoverRemoteManifests(process.cwd()),
+    manifests,
     graph: {
       id,
       root: 'workflows.executor',

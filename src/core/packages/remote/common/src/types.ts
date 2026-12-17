@@ -29,6 +29,12 @@ export interface RemoteContributionDeclaration {
   readonly stepType: string;
   readonly modulePath: string;
   readonly exportName: string;
+  /** Optional owner-supplied (stepType, namedExport, flag) => constructor. */
+  readonly adapter?: {
+    readonly modulePath: string;
+    readonly exportName: string;
+    readonly flag?: string;
+  };
 }
 
 /** Declared from `server/remote/index.ts`. That file must not import implementation modules. */
@@ -59,6 +65,7 @@ export interface RemoteWorkerSpec {
     readonly stepType: string;
     readonly modulePath: string;
     readonly exportName: string;
+    readonly adapter?: RemoteContributionDeclaration['adapter'];
   }>;
   readonly coordinatorTokenIds: readonly string[];
 }

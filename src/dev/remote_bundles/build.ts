@@ -18,6 +18,7 @@ import type {
   RemoteSelectionReport,
 } from '@kbn/core-remote-common';
 import { readRemoteManifest } from './manifest';
+import { validateCoordinators } from './coordinator_directives';
 import { measureStepChunks, type StepChunkSize } from './step_chunk_sizes';
 import { collectRemoteSourceDigests } from './source_digests';
 
@@ -67,6 +68,7 @@ export const buildRemoteBundle = async ({
       throw new Error(`Source-digested contribution kind is not selected by graph: ${kind}`);
     }
   }
+  validateCoordinators(manifests);
   const declarations = manifests.map(readRemoteManifest);
   const providers = declarations.flatMap((declaration) => declaration.providers);
   const {
@@ -102,11 +104,12 @@ export const buildRemoteBundle = async ({
     coordinatorTokenIds: selected
       .filter(({ placement }) => placement === 'coordinator')
       .map(({ token }) => token),
-    contributions: contributions.map(({ kind, stepType, modulePath, exportName }) => ({
+    contributions: contributions.map(({ kind, stepType, modulePath, exportName, adapter }) => ({
       kindId: kind,
       stepType,
       modulePath,
       exportName,
+      adapter,
     })),
   };
   const implementations = new Set(
@@ -117,14 +120,36 @@ export const buildRemoteBundle = async ({
       ...contributions,
     ].map(({ modulePath }) => modulePath)
   );
+  const implementationEntry = (path: string): string => {
+    const key = JSON.stringify(path);
+    const entries = spec.contributions.filter(({ modulePath }) => modulePath === path);
+    const adapted = entries.flatMap(({ adapter, exportName, stepType }) => {
+      if (!adapter) return [];
+      if (entries.filter((entry) => entry.exportName === exportName).length !== 1) {
+        throw new Error(`Ambiguous adapted export ${path}#${exportName}`);
+      }
+      const name = JSON.stringify(exportName);
+      const loadAdapter = `(await import(${JSON.stringify(adapter.modulePath)}))[${JSON.stringify(
+        adapter.exportName
+      )}]`;
+      return [
+        `[${name}]: ${loadAdapter}(${JSON.stringify(stepType)}, source[${name}], ${JSON.stringify(
+          adapter.flag
+        )})`,
+      ];
+    });
+    if (!adapted.length) return `${key}: () => import(${key})`;
+    return `${key}: async () => {
+      const source = await import(${key});
+      return { ...source, ${adapted.join(',\n')} };
+    }`;
+  };
   const host = resolve('src/core/packages/remote/server-internal/src/remote_process_entry.ts');
   const entry = `import { isMainThread, workerData } from 'node:worker_threads';
     import { createInProcessExecutor, serveProcess, serveWorker } from ${JSON.stringify(host)};
     export const spec = ${JSON.stringify(spec)};
     export const implementations = {
-      ${[...implementations]
-        .map((path) => `${JSON.stringify(path)}: () => import(${JSON.stringify(path)})`)
-        .join(',\n')}
+      ${[...implementations].map(implementationEntry).join(',\n')}
     };
     export const createInProcess = (getCapability) => createInProcessExecutor(spec, implementations, getCapability);
     if (process.send) serveProcess(spec, implementations);

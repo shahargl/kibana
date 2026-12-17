@@ -11,10 +11,13 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import ts from 'typescript';
 import type { RemoteModuleData } from '@kbn/core-remote-common';
+import {
+  collectWorkerBindings,
+  isWorkerRegistry,
+  type StaticData as Data,
+} from './worker_directives';
 
 export type StaticRemoteModule = RemoteModuleData;
-
-type Data = string | Data[] | { [key: string]: Data };
 
 /** Interprets declaration data and imported createToken literals, never plugin JavaScript. */
 export const readRemoteManifest = (file: string): StaticRemoteModule => {
@@ -43,7 +46,13 @@ export const readRemoteManifest = (file: string): StaticRemoteModule => {
     const read = (node: ts.Expression): Data => {
       if (ts.isAsExpression(node) || ts.isSatisfiesExpression(node)) return read(node.expression);
       if (ts.isStringLiteral(node)) return node.text;
-      if (ts.isArrayLiteralExpression(node)) return node.elements.map(read);
+      if (ts.isArrayLiteralExpression(node)) {
+        return node.elements.flatMap((item): Data[] => {
+          if (!ts.isSpreadElement(item)) return [read(item)];
+          const entries = read(item.expression);
+          return Array.isArray(entries) ? entries : invalid();
+        });
+      }
       if (ts.isObjectLiteralExpression(node)) {
         const entries = node.properties.map((property): [string, Data] => {
           if (!ts.isPropertyAssignment(property)) return invalid();
@@ -58,6 +67,7 @@ export const readRemoteManifest = (file: string): StaticRemoteModule => {
       if (ts.isIdentifier(node)) return readExport(path, node.text, ancestry);
       if (ts.isCallExpression(node) && node.arguments.length === 1) {
         const [argument] = node.arguments;
+        if (isWorkerRegistry(source, node.expression)) return collectWorkerBindings(read(argument));
         if (!ts.isStringLiteral(argument)) return invalid();
         if (node.expression.getText(source) === 'require.resolve') return resolve(argument.text);
         if (ts.isIdentifier(node.expression)) {
@@ -145,12 +155,18 @@ export const readRemoteManifest = (file: string): StaticRemoteModule => {
     }),
     contributions: list(data.contributions).map((value) => {
       const contribution = object(value);
+      const adapter = contribution.adapter === undefined ? undefined : object(contribution.adapter);
       return {
         kind: text(contribution.kind),
         needs: list(contribution.needs).map(text),
         stepType: text(contribution.stepType),
         modulePath: text(contribution.modulePath),
         exportName: text(contribution.exportName),
+        adapter: adapter && {
+          modulePath: text(adapter.modulePath),
+          exportName: text(adapter.exportName),
+          flag: adapter.flag === undefined ? undefined : text(adapter.flag),
+        },
       };
     }),
   };

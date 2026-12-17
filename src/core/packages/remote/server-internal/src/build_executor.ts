@@ -19,13 +19,25 @@ interface StepInstance {
 // Matches Inversify's constructor service identifier, which accepts arbitrary constructor arguments.
 type Constructor<T> = new (...args: any[]) => T;
 
-export function loadExport(modulePath: string, exportName: string, loaded: string[]): unknown {
+export function loadExport(
+  modulePath: string,
+  exportName: string,
+  loaded: string[],
+  contribution?: RemoteWorkerSpec['contributions'][number]
+): unknown {
   loaded.push(modulePath);
   // Implementation modules are loaded from paths declared by trusted plugin remote indexes.
   const loadedModule = createRequire(__filename)(modulePath) as Record<string, unknown>;
   const value = loadedModule[exportName];
   if (!value) {
     throw new Error(`Remote module ${modulePath} does not export ${exportName}`);
+  }
+  // Bundled loaders already return adapted constructors from their virtual entries.
+  if (contribution?.adapter) {
+    const { adapter, stepType } = contribution;
+    const adapt = loadExport(adapter.modulePath, adapter.exportName, loaded);
+    if (typeof adapt !== 'function') throw new Error(`Invalid adapter for ${stepType}`);
+    return adapt(stepType, value, adapter.flag);
   }
   return value;
 }
@@ -100,7 +112,7 @@ export async function buildExecutor(
         const cached = constructor !== undefined;
         const started = performance.now();
         constructor ??= Promise.resolve(
-          load(contribution.modulePath, contribution.exportName, loaded)
+          load(contribution.modulePath, contribution.exportName, loaded, contribution)
         ).then((value) => {
           const Ctor = value as Constructor<StepInstance>;
           container.bind(Ctor).toSelf().inTransientScope();

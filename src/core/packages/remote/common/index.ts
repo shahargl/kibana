@@ -7,6 +7,8 @@
  * License v3.0 only", or the "Server Side Public License, v 1".
  */
 
+export { coordinatorProvider } from './src/coordinator_directives';
+export type { CoordinatorProvider } from './src/coordinator_directives';
 export { digestRemoteSources, verifyRemoteSourceDigest } from './src/source_digest';
 export type { RemoteSourceFile, RemoteContributionSourceDigest } from './src/source_digest';
 export { expose, wrapRpcResult } from './src/expose';

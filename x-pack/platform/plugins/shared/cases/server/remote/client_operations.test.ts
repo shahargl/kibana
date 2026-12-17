@@ -9,10 +9,12 @@ import { MessageChannel } from 'node:worker_threads';
 import { expose, openPortSession } from '@kbn/core-remote-common';
 import { ExecutionError } from '@kbn/workflows-runtime';
 import { httpServerMock } from '@kbn/core/server/mocks';
+import type { KibanaRequest } from '@kbn/core/server';
 import { createCasesClientMock } from '../client/mocks';
 import { CaseSchema } from '../../common/types/domain/case/v1';
 import { createCaseResponseFixture } from '../../common/fixtures/create_case';
 import { CasesClientOperations } from './client_operations';
+import { casesProvider } from './client_operations_provider';
 import type { CasesClientOperationsApi } from './client_operations_tokens';
 import { createWorkflowCasesClient } from './create_workflow_client';
 
@@ -72,6 +74,94 @@ it('binds get and find to the original request-scoped Cases client', async () =>
   await api.caseFind('run', [{ owner: ['cases'], search: 'original' }]);
   expect(client.cases.find).toHaveBeenCalledWith({ owner: ['cases'], search: 'original' });
   expect('invoke' in api).toBe(false);
+});
+
+it('isolates concurrent writes for two users and spaces and reacquires clients over RPC', async () => {
+  const { scopes, controller } = setup();
+  const alice = httpServerMock.createKibanaRequest({ path: '/s/blue/api/cases' });
+  const bob = httpServerMock.createKibanaRequest({ path: '/s/red/api/cases' });
+  const blue = createCasesClientMock();
+  const red = createCasesClientMock();
+  blue.cases.bulkUpdate.mockResolvedValue([]);
+  red.cases.bulkUpdate.mockRejectedValue(new Error('Bob cannot update this case'));
+  blue.cases.getTags.mockResolvedValue(['blue-tag']);
+  const getClient = jest.fn(async (request: KibanaRequest) => {
+    if (request === alice) return blue;
+    if (request === bob) return red;
+    throw new Error('Unexpected request');
+  });
+  scopes.get.mockImplementation((id: string) => (id === 'blue' ? alice : bob));
+  scopes.getRunState.mockImplementation((id: string) => ({
+    ...runState,
+    spaceId: id,
+    workflowId: `${id}-workflow`,
+    workflowRunId: `${id}-run`,
+    workflowName: `${id} workflow`,
+  }));
+  const api = new CasesClientOperations(
+    { ...scopes, getAbortSignal: () => controller.signal },
+    getClient,
+    true,
+    () => false
+  );
+  const { port1, port2 } = new MessageChannel();
+  try {
+    const remote = openPortSession<CasesClientOperationsApi>(port1);
+    openPortSession(port2, expose(api));
+    const first = createWorkflowCasesClient(remote, 'blue');
+    const second = createWorkflowCasesClient(remote, 'red');
+    const patch = (title: string) => ({ cases: [{ id: 'same-id', version: 'v1', title }] });
+    await Promise.all([
+      expect(first.cases.bulkUpdate(patch('Alice'))).resolves.toEqual([]),
+      expect(second.cases.bulkUpdate(patch('Bob'))).rejects.toThrow('Bob cannot update'),
+    ]);
+    await expect(first.cases.getTags({ owner: ['cases'] })).resolves.toEqual(['blue-tag']);
+    expect(blue.cases.bulkUpdate.mock.calls).toEqual([[patch('Alice')]]);
+    expect(red.cases.bulkUpdate.mock.calls).toEqual([[patch('Bob')]]);
+    expect(red.cases.getTags).not.toHaveBeenCalled();
+    expect(getClient).toHaveBeenCalledTimes(3);
+    for (const [id, request] of [
+      ['blue', alice],
+      ['red', bob],
+    ] as const) {
+      expect(getClient).toHaveBeenCalledWith(request, {
+        actionSource: {
+          type: 'workflow',
+          id: `${id}-workflow`,
+          name: `${id} workflow`,
+          run_id: `${id}-run`,
+        },
+      });
+    }
+  } finally {
+    port1.close();
+    port2.close();
+  }
+});
+
+it('rejects the write result if the scope closed during bulkUpdate', async () => {
+  const { api, client, controller } = setup();
+  client.cases.bulkUpdate.mockImplementationOnce(async () => {
+    controller.abort();
+    return [];
+  });
+  const facade = createWorkflowCasesClient(api, 'run');
+  await expect(facade.cases.bulkUpdate({ cases: [] })).rejects.toMatchObject({
+    name: 'AbortError',
+  });
+  expect(client.cases.bulkUpdate).toHaveBeenCalledTimes(1);
+});
+
+it('shares the same named capability with a tag picker outside the workflow facade', async () => {
+  const { api, client, getClient } = setup();
+  client.cases.getTags.mockResolvedValue(['triage']);
+  const picker = casesProvider.client(api, 'run');
+  const workflow = createWorkflowCasesClient(api, 'run');
+  await expect(picker.cases.getTags({ owner: ['cases'] })).resolves.toEqual(['triage']);
+  await expect(workflow.cases.getTags({ owner: ['cases'] })).resolves.toEqual(['triage']);
+  expect(getClient).toHaveBeenCalledTimes(2);
+  expect(picker).not.toHaveProperty('assertConditionalStep');
+  expect(picker.cases).not.toHaveProperty('invoke');
 });
 
 it('preserves original Cases authorization errors and refuses foreign or closed scopes', async () => {

@@ -6,13 +6,15 @@
  */
 
 import type { KibanaRequest } from '@kbn/core/server';
+import type { ServerHandlerStepDefinition } from '@kbn/workflows-extensions/server';
+import type { GetWorkflowCasesClient } from './types';
+import { registerWorkerSteps } from '@kbn/workflows-extensions/server/step_registry/worker_step';
 import type { CasesServerSetupDependencies } from '../types';
 import type { CasesClient } from '../client';
 import type { UnifiedAttachmentTypeRegistry } from '../attachment_framework/unified_attachment_registry';
 
 import { casesStepRegistry } from './registry';
 import { createCaseFromTemplateStepDefinition } from './steps/create_case_from_template';
-import { setExtendedFieldsStepDefinition } from './steps/set_extended_fields';
 
 export function registerCaseWorkflowSteps(
   workflowsExtensions: CasesServerSetupDependencies['workflowsExtensions'],
@@ -31,9 +33,13 @@ export function registerCaseWorkflowSteps(
     return;
   }
 
-  for (const factory of casesStepRegistry) {
-    workflowsExtensions.registerStepDefinition(factory(getCasesClient));
-  }
+  registerWorkerSteps(
+    casesStepRegistry,
+    (factory: (getClient: GetWorkflowCasesClient) => ServerHandlerStepDefinition) =>
+      factory(getCasesClient),
+    { templates: isTemplatesEnabled },
+    (step) => workflowsExtensions.registerStepDefinition(step)
+  );
 
   // `cases.createCaseFromTemplate` is registered in every flag state: with the templates feature
   // on it prefers a `cases-template` saved object (server-side expansion pins the version); with it
@@ -42,13 +48,6 @@ export function registerCaseWorkflowSteps(
   workflowsExtensions.registerStepDefinition(
     createCaseFromTemplateStepDefinition(getCasesClient, isTemplatesEnabled)
   );
-
-  // `cases.setExtendedFields` writes to the extended_fields surface, which is gated by the same
-  // templates feature flag that gates field definitions and template CRUD — register it only when
-  // the feature is on so a workflow can't target fields the deployment can't define.
-  if (isTemplatesEnabled) {
-    workflowsExtensions.registerStepDefinition(setExtendedFieldsStepDefinition(getCasesClient));
-  }
 
   // `cases.addAttachments` is registered separately from the uniform registry:
   // it is flag-gated, needs the attachment registry, and must defer until

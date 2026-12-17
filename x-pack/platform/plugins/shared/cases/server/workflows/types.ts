@@ -6,34 +6,10 @@
  */
 
 import type { KibanaRequest } from '@kbn/core/server';
-import type { CasesClient } from '../client';
 import type { GetCasesClientOptions } from '../client/types';
+import type { CoordinatorClient } from '../remote/create_workflow_client';
 
-export interface WorkflowCasesClient {
-  readonly cases: Pick<
-    CasesClient['cases'],
-    | 'get'
-    | 'create'
-    | 'bulkGet'
-    | 'bulkUpdate'
-    | 'delete'
-    | 'find'
-    | 'similar'
-    | 'getCasesByAlertID'
-    | 'bulkAddObservables'
-    | 'bulkDeleteObservables'
-    | 'deleteObservable'
-    | 'updateObservable'
-    | 'replaceCustomField'
-    | 'push'
-  >;
-  readonly attachments: Pick<
-    CasesClient['attachments'],
-    'add' | 'bulkCreate' | 'bulkDelete' | 'getAll'
-  >;
-  readonly configure: Pick<CasesClient['configure'], 'get' | 'getConnectors'>;
-  readonly templates: Pick<CasesClient['templates'], 'getTemplate'>;
-}
+export type WorkflowCasesClient = CoordinatorClient;
 export type GetWorkflowCasesClient = (
   request: KibanaRequest,
   options?: GetCasesClientOptions

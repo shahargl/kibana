@@ -17,10 +17,12 @@ import {
   alertEventStatus,
   alertEventType,
 } from '../resources/datastreams/alert_events';
-import { CreateAlertStep } from './create_alert_step';
+import { createAlertEventHandler } from '../lib/workflow_extensions/steps/create_alert_event_handler';
+import { createAlertWorker } from './create_alert_step';
 import { ScopedAlertEventStorage } from './storage';
 import type { AlertEventStorageApi } from './tokens';
 
+const CreateAlertStep = createAlertWorker('alerting.create_alert', createAlertEventHandler);
 const request = { headers: { authorization: 'not-exported' } } as unknown as KibanaRequest;
 const input = { source: 'datadog', fingerprint: 'fp-1', alert_status: 'active' as const };
 

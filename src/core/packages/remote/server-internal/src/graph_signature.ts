@@ -23,7 +23,9 @@ export const graphSignature = (spec: RemoteWorkerSpec): string =>
           .sort(),
         coordinator: [...spec.coordinatorTokenIds].sort(),
         steps: spec.contributions
-          .map(({ kindId, stepType, exportName }) => `${kindId ?? ''}:${stepType}:${exportName}`)
+          .map(({ kindId, stepType, exportName, adapter }) =>
+            JSON.stringify([kindId, stepType, exportName, adapter?.exportName, adapter?.flag])
+          )
           .sort(),
       })
     )

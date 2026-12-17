@@ -6,13 +6,51 @@
  */
 
 import { recordRemoteTiming } from '@kbn/core-remote-common';
+import { inject } from 'inversify';
 import type {
   RemoteWorkflowStep,
   ServerHandlerStepDefinition,
 } from '@kbn/workflows-extensions/server';
 import type { GetWorkflowCasesClient } from '../workflows/types';
-import type { CasesClientOperationsApi } from './client_operations_tokens';
+import {
+  CasesClientOperationsToken,
+  type CasesClientOperationsApi,
+} from './client_operations_tokens';
 import { createWorkflowCasesClient, restoreCasesErrorName } from './create_workflow_client';
+
+/** Bind one named factory to the scoped Cases client without loading the local step registry. */
+export const createCasesWorker = (
+  stepType: string,
+  factory: (getClient: GetWorkflowCasesClient) => ServerHandlerStepDefinition,
+  flag?: string
+): new (api: CasesClientOperationsApi) => RemoteWorkflowStep => {
+  if (flag !== (stepType === 'cases.setExtendedFields' ? 'templates' : undefined)) {
+    throw new Error(`Invalid Cases worker gate for ${stepType}`);
+  }
+  class CasesWorker implements RemoteWorkflowStep {
+    constructor(
+      @inject(CasesClientOperationsToken) private readonly api: CasesClientOperationsApi
+    ) {}
+
+    run(...args: Parameters<RemoteWorkflowStep['run']>): ReturnType<RemoteWorkflowStep['run']> {
+      return runCasesStep(
+        this.api,
+        async (getClient) => {
+          if (stepType === 'cases.setExtendedFields') {
+            await this.api.assertConditionalStep(args[0], stepType);
+          }
+          const definition = factory(getClient);
+          if (definition.id !== stepType) {
+            throw new Error(`Expected workflow step ${stepType}, received ${definition.id}`);
+          }
+          return definition;
+        },
+        ...args
+      );
+    }
+  }
+  return CasesWorker;
+};
 
 /** Runs the original handler locally; only enumerated authenticated Cases client operations cross. */
 export const runCasesStep = async (

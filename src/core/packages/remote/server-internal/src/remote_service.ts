@@ -387,6 +387,7 @@ export class RemoteService implements RemoteSetup {
         stepType: contribution.stepType,
         modulePath: contribution.modulePath,
         exportName: contribution.exportName,
+        adapter: contribution.adapter,
       });
     }
     for (const id of dependencyIds) {

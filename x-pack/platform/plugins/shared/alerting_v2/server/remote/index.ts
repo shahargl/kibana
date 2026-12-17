@@ -6,7 +6,8 @@
  */
 
 import type { RemoteModule } from '@kbn/core-remote-common';
-import { AlertEventStorageToken, WorkflowStepKind } from './tokens';
+import { alertEventSteps } from '../lib/workflow_extensions/registry';
+import { AlertEventStorageToken } from './tokens';
 export const remoteModule: RemoteModule = {
   providers: [
     {
@@ -16,13 +17,5 @@ export const remoteModule: RemoteModule = {
       exportName: 'ScopedAlertEventStorage',
     },
   ],
-  contributions: [
-    {
-      kind: WorkflowStepKind,
-      stepType: 'alerting.create_alert',
-      needs: [AlertEventStorageToken],
-      modulePath: require.resolve('./create_alert_step'),
-      exportName: 'CreateAlertStep',
-    },
-  ],
+  contributions: alertEventSteps,
 };

@@ -14,13 +14,14 @@ import { createAlertEventHandler } from './create_alert_event_handler';
 
 export function getCreateAlertEventStepDefinition(
   getAlertEventsClient: (request: KibanaRequest) => Promise<AlertEventsClientApi>,
-  checkAlertWritePrivilege: (request: KibanaRequest) => Promise<boolean>
+  checkAlertWritePrivilege: (request: KibanaRequest) => Promise<boolean>,
+  makeHandler = createAlertEventHandler
 ) {
   return createServerStepDefinition({
     ...createAlertEventStepCommonDefinition,
     handler: async (context) => {
       const request = context.contextManager.getFakeRequest();
-      return createAlertEventHandler(
+      return makeHandler(
         () => getAlertEventsClient(request),
         () => checkAlertWritePrivilege(request),
         (input) => createAlertEventDataSchema.parse(input)
