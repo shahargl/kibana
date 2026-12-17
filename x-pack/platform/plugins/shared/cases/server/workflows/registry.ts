@@ -6,176 +6,90 @@
  */
 
 import { defineWorkerSteps } from '@kbn/workflows-extensions/server/step_registry/worker_step';
+import { createCasesWorker } from '../remote/run_cases_step';
 import { WorkflowStepKind } from '../remote/tokens';
+import { addAlertsStepDefinition } from './steps/add_alerts';
+import { addAttachmentsWorkerStepDefinition } from './steps/add_attachments_handler';
+import { addCommentStepDefinition } from './steps/add_comment';
+import { addEventsStepDefinition } from './steps/add_events';
+import { addObservablesStepDefinition } from './steps/add_observables';
+import { addTagsStepDefinition } from './steps/add_tags';
+import { bulkDeleteObservablesStepDefinition } from './steps/bulk_delete_observables';
+import { createCaseStepDefinition } from './steps/create_case';
+import { createCaseFromTemplateStepDefinition } from './steps/create_case_from_template';
+import { deleteAttachmentsStepDefinition } from './steps/delete_attachments';
+import { deleteCasesStepDefinition } from './steps/delete_cases';
+import { deleteObservableStepDefinition } from './steps/delete_observable';
+import { findCasesStepDefinition } from './steps/find_cases';
+import { findSimilarCasesStepDefinition } from './steps/find_similar_cases';
+import { getAllAttachmentsStepDefinition } from './steps/get_all_attachments';
+import { getCaseStepDefinition } from './steps/get_case';
+import { getCasesStepDefinition } from './steps/get_cases';
+import { getCasesByAlertIdStepDefinition } from './steps/get_cases_by_alert_id';
+import { markReviewedStepDefinition } from './steps/mark_reviewed';
+import { pushCasesStepDefinition } from './steps/push_cases';
+import { removeTagsStepDefinition } from './steps/remove_tags';
+import { setCustomFieldStepDefinition } from './steps/set_custom_field';
+import { setExtendedFieldsStepDefinition } from './steps/set_extended_fields';
+import {
+  assignCaseStepDefinition,
+  closeCaseStepDefinition,
+  setCategoryStepDefinition,
+  setDescriptionStepDefinition,
+  setSeverityStepDefinition,
+  setStatusStepDefinition,
+  setTitleStepDefinition,
+} from './steps/simple_steps';
+import { unassignCaseStepDefinition } from './steps/unassign_case';
+import { updateCaseStepDefinition } from './steps/update_case';
+import { updateCasesStepDefinition } from './steps/update_cases';
+import { updateObservableStepDefinition } from './steps/update_observable';
 
-/** Ordinary factories share one local and remote registration; no handler is imported at discovery. */
+/**
+ * Single typed registry shared by local registration and worker discovery.
+ * The bundler extracts module paths, export names, and step IDs statically from these ES imports.
+ */
 export const casesStepRegistry = defineWorkerSteps({
   kind: WorkflowStepKind,
-  adapter: {
-    modulePath: require.resolve('../remote/run_cases_step'),
-    exportName: 'createCasesWorker',
-  },
+  adapter: createCasesWorker,
   steps: [
+    getCaseStepDefinition,
+    markReviewedStepDefinition,
+    createCaseStepDefinition,
+    updateCaseStepDefinition,
+    updateCasesStepDefinition,
+    addCommentStepDefinition,
+    findCasesStepDefinition,
+    setSeverityStepDefinition,
+    setStatusStepDefinition,
+    closeCaseStepDefinition,
+    deleteCasesStepDefinition,
+    assignCaseStepDefinition,
+    unassignCaseStepDefinition,
+    addAlertsStepDefinition,
+    addEventsStepDefinition,
+    findSimilarCasesStepDefinition,
+    setDescriptionStepDefinition,
+    setTitleStepDefinition,
+    addObservablesStepDefinition,
+    addTagsStepDefinition,
+    setCategoryStepDefinition,
+    getCasesByAlertIdStepDefinition,
+    getAllAttachmentsStepDefinition,
+    updateObservableStepDefinition,
+    deleteObservableStepDefinition,
+    bulkDeleteObservablesStepDefinition,
+    getCasesStepDefinition,
+    setCustomFieldStepDefinition,
+    removeTagsStepDefinition,
+    pushCasesStepDefinition,
+    deleteAttachmentsStepDefinition,
+    { factory: setExtendedFieldsStepDefinition, flag: 'templates' },
+    { factory: createCaseFromTemplateStepDefinition, options: ['templates'] },
     {
-      stepType: 'cases.getCase',
-      modulePath: require.resolve('./steps/get_case'),
-      exportName: 'getCaseStepDefinition',
-    },
-    {
-      stepType: 'cases.markReviewed',
-      modulePath: require.resolve('./steps/mark_reviewed'),
-      exportName: 'markReviewedStepDefinition',
-    },
-    {
-      stepType: 'cases.createCase',
-      modulePath: require.resolve('./steps/create_case'),
-      exportName: 'createCaseStepDefinition',
-    },
-    {
-      stepType: 'cases.updateCase',
-      modulePath: require.resolve('./steps/update_case'),
-      exportName: 'updateCaseStepDefinition',
-    },
-    {
-      stepType: 'cases.updateCases',
-      modulePath: require.resolve('./steps/update_cases'),
-      exportName: 'updateCasesStepDefinition',
-    },
-    {
-      stepType: 'cases.addComment',
-      modulePath: require.resolve('./steps/add_comment'),
-      exportName: 'addCommentStepDefinition',
-    },
-    {
-      stepType: 'cases.findCases',
-      modulePath: require.resolve('./steps/find_cases'),
-      exportName: 'findCasesStepDefinition',
-    },
-    {
-      stepType: 'cases.setSeverity',
-      modulePath: require.resolve('./steps/simple_steps'),
-      exportName: 'setSeverityStepDefinition',
-    },
-    {
-      stepType: 'cases.setStatus',
-      modulePath: require.resolve('./steps/simple_steps'),
-      exportName: 'setStatusStepDefinition',
-    },
-    {
-      stepType: 'cases.closeCase',
-      modulePath: require.resolve('./steps/simple_steps'),
-      exportName: 'closeCaseStepDefinition',
-    },
-    {
-      stepType: 'cases.deleteCases',
-      modulePath: require.resolve('./steps/delete_cases'),
-      exportName: 'deleteCasesStepDefinition',
-    },
-    {
-      stepType: 'cases.assignCase',
-      modulePath: require.resolve('./steps/simple_steps'),
-      exportName: 'assignCaseStepDefinition',
-    },
-    {
-      stepType: 'cases.unassignCase',
-      modulePath: require.resolve('./steps/unassign_case'),
-      exportName: 'unassignCaseStepDefinition',
-    },
-    {
-      stepType: 'cases.addAlerts',
-      modulePath: require.resolve('./steps/add_alerts'),
-      exportName: 'addAlertsStepDefinition',
-    },
-    {
-      stepType: 'cases.addEvents',
-      modulePath: require.resolve('./steps/add_events'),
-      exportName: 'addEventsStepDefinition',
-    },
-    {
-      stepType: 'cases.findSimilarCases',
-      modulePath: require.resolve('./steps/find_similar_cases'),
-      exportName: 'findSimilarCasesStepDefinition',
-    },
-    {
-      stepType: 'cases.setDescription',
-      modulePath: require.resolve('./steps/simple_steps'),
-      exportName: 'setDescriptionStepDefinition',
-    },
-    {
-      stepType: 'cases.setTitle',
-      modulePath: require.resolve('./steps/simple_steps'),
-      exportName: 'setTitleStepDefinition',
-    },
-    {
-      stepType: 'cases.addObservables',
-      modulePath: require.resolve('./steps/add_observables'),
-      exportName: 'addObservablesStepDefinition',
-    },
-    {
-      stepType: 'cases.addTags',
-      modulePath: require.resolve('./steps/add_tags'),
-      exportName: 'addTagsStepDefinition',
-    },
-    {
-      stepType: 'cases.setCategory',
-      modulePath: require.resolve('./steps/simple_steps'),
-      exportName: 'setCategoryStepDefinition',
-    },
-    {
-      stepType: 'cases.getCasesByAlertId',
-      modulePath: require.resolve('./steps/get_cases_by_alert_id'),
-      exportName: 'getCasesByAlertIdStepDefinition',
-    },
-    {
-      stepType: 'cases.getAllAttachments',
-      modulePath: require.resolve('./steps/get_all_attachments'),
-      exportName: 'getAllAttachmentsStepDefinition',
-    },
-    {
-      stepType: 'cases.updateObservable',
-      modulePath: require.resolve('./steps/update_observable'),
-      exportName: 'updateObservableStepDefinition',
-    },
-    {
-      stepType: 'cases.deleteObservable',
-      modulePath: require.resolve('./steps/delete_observable'),
-      exportName: 'deleteObservableStepDefinition',
-    },
-    {
-      stepType: 'cases.bulkDeleteObservables',
-      modulePath: require.resolve('./steps/bulk_delete_observables'),
-      exportName: 'bulkDeleteObservablesStepDefinition',
-    },
-    {
-      stepType: 'cases.getCases',
-      modulePath: require.resolve('./steps/get_cases'),
-      exportName: 'getCasesStepDefinition',
-    },
-    {
-      stepType: 'cases.setCustomField',
-      modulePath: require.resolve('./steps/set_custom_field'),
-      exportName: 'setCustomFieldStepDefinition',
-    },
-    {
-      stepType: 'cases.removeTags',
-      modulePath: require.resolve('./steps/remove_tags'),
-      exportName: 'removeTagsStepDefinition',
-    },
-    {
-      stepType: 'cases.pushCases',
-      modulePath: require.resolve('./steps/push_cases'),
-      exportName: 'pushCasesStepDefinition',
-    },
-    {
-      stepType: 'cases.deleteAttachments',
-      modulePath: require.resolve('./steps/delete_attachments'),
-      exportName: 'deleteAttachmentsStepDefinition',
-    },
-    {
-      stepType: 'cases.setExtendedFields',
-      modulePath: require.resolve('./steps/set_extended_fields'),
-      exportName: 'setExtendedFieldsStepDefinition',
-      flag: 'templates',
+      factory: addAttachmentsWorkerStepDefinition,
+      flag: 'attachments',
+      localRegistration: 'deferred',
     },
   ],
 });

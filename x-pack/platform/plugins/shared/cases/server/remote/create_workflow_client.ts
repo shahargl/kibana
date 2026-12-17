@@ -5,11 +5,15 @@
  * 2.0.
  */
 
+import { coordinatorFromSource } from '@kbn/core-remote-common';
+import type { CasesClient } from '../client';
 import type { CasesClientOperationsApi } from './client_operations_tokens';
-import { casesProvider } from './client_operations_provider';
+import * as operations from './client_operations_source';
 import { restoreCasesErrorName } from './client_operations_error';
 
 export { restoreCasesErrorName };
+
+export const casesProvider = coordinatorFromSource<CasesClient, typeof operations>(operations);
 export type CoordinatorClient = ReturnType<typeof casesProvider.client>;
 
 export const createWorkflowCasesClient = (

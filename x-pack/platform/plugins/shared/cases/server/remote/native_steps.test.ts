@@ -35,31 +35,52 @@ const loadWorker = (id: string): Worker => {
     adapter.exportName
   ];
   const factory = jest.requireActual<Record<string, Factory>>(modulePath)[exportName];
-  return adapt(id, factory, adapter.flag);
+  return adapt(
+    id,
+    factory,
+    adapter.flag as Parameters<typeof createCasesWorker>[2],
+    adapter.options as Parameters<typeof createCasesWorker>[3]
+  );
 };
 
 const GetCase = loadWorker('cases.getCase');
 const SetTitle = loadWorker('cases.setTitle');
 const SetExtendedFields = loadWorker('cases.setExtendedFields');
 const CreateCaseStep = loadWorker('cases.createCase');
+const CreateCaseFromTemplate = loadWorker('cases.createCaseFromTemplate');
+const AddAttachments = loadWorker('cases.addAttachments');
 
-it.each([true, false])('registers only locally enabled factories (templates: %s)', (templates) => {
-  const ids: string[] = [];
-  registerWorkerSteps(
-    casesStepRegistry,
-    (factory: Factory) => factory(async () => createCasesClientMock()),
-    { templates },
-    ({ id }) => ids.push(id)
-  );
-  expect(ids.includes('cases.setExtendedFields')).toBe(templates);
-  expect(ids).toHaveLength(templates ? 32 : 31);
-});
+it.each([true, false])(
+  'registers only locally enabled non-deferred factories (templates: %s)',
+  (templates) => {
+    const ids: string[] = [];
+    registerWorkerSteps(
+      casesStepRegistry,
+      (factory, { options }) =>
+        factory(
+          async () => createCasesClientMock(),
+          Boolean(options?.includes('templates') && templates)
+        ),
+      { templates, attachments: true },
+      ({ id }) => ids.push(id)
+    );
+    expect(ids.includes('cases.setExtendedFields')).toBe(templates);
+    expect(ids.includes('cases.createCaseFromTemplate')).toBe(true);
+    expect(ids.includes('cases.addAttachments')).toBe(false);
+    expect(ids).toHaveLength(templates ? 33 : 32);
+  }
+);
 
-it('registers each Cases type once, including the contributor-only step', () => {
+it('registers all 34 Cases steps once via the shared adapter with zero custom wrappers', () => {
   const types = new Set(contributions.map(({ stepType }) => stepType));
   expect(types.has('cases.markReviewed')).toBe(true);
+  expect(types.has('cases.addAttachments')).toBe(true);
+  expect(types.has('cases.createCaseFromTemplate')).toBe(true);
   expect(contributions).toHaveLength(34);
   expect(types.size).toBe(contributions.length);
+  expect(contributions.every(({ adapter }) => adapter?.exportName === 'createCasesWorker')).toBe(
+    true
+  );
 });
 
 it.each(contributions)('$stepType refuses missing executor-local context', async ({ stepType }) => {
@@ -87,7 +108,7 @@ it.each(contributions)('$stepType refuses missing executor-local context', async
   await expect(new Ctor(api).run('run', {}, {})).rejects.toThrow('executor-local handler context');
 });
 
-const createFixture = (templatesEnabled = false) => {
+const createFixture = (templatesEnabled = false, canAddAttachments = false) => {
   const client = createCasesClientMock();
   const response = CaseSchema.parse({
     ...createCaseResponseFixture,
@@ -118,7 +139,7 @@ const createFixture = (templatesEnabled = false) => {
     },
     jest.fn(async () => client),
     templatesEnabled,
-    () => false
+    () => canAddAttachments
   );
   return { client, api, response };
 };
@@ -140,23 +161,22 @@ it.each([
   async ({ id, Worker, params }) => {
     const { client, api, response } = createFixture(true);
     const context = makeContext({ case_id: response.id, ...params });
-    const definitions: ServerHandlerStepDefinition[] = [];
+    const definitions: Array<Pick<ServerHandlerStepDefinition, 'id' | 'handler'>> = [];
     registerWorkerSteps(
       casesStepRegistry,
-      (factory: Factory) => factory(async () => client),
-      { templates: true },
+      (factory, { options }) =>
+        factory(async () => client, Boolean(options?.includes('templates'))),
+      { templates: true, attachments: true },
       (step) => definitions.push(step)
     );
     const definition = definitions.find((step) => step.id === id);
     if (!definition || !('handler' in definition)) throw new Error(`Missing local step ${id}`);
     const local = await definition.handler(context);
     expect(local.error).toBeUndefined();
-    const get = jest.fn(api.caseGet.bind(api));
-    const update = jest.fn(api.caseBulkUpdate.bind(api));
-    Object.defineProperties(api, {
-      caseGet: { value: get },
-      caseBulkUpdate: { value: update },
-    });
+    const get = jest.fn(api.cases__get.bind(api));
+    const update = jest.fn(api.cases__bulkUpdate.bind(api));
+    Object.defineProperty(api, 'cases__get', { value: get });
+    Object.defineProperty(api, 'cases__bulkUpdate', { value: update });
     const gate = jest.spyOn(api, 'assertConditionalStep');
     await expect(new Worker(api).run('scope', {}, { handlerContext: context })).resolves.toEqual(
       local
@@ -172,6 +192,25 @@ it.each([
     }
   }
 );
+
+it('resolves coordinator templatesEnabled option for cases.createCaseFromTemplate via the shared adapter', async () => {
+  const { api } = createFixture(true);
+  const spy = jest.spyOn(api, 'templatesEnabled');
+  const context = makeContext({ case_template_id: 'tpl-1', owner: 'cases' });
+  await new CreateCaseFromTemplate(api).run('scope', {}, { handlerContext: context });
+  expect(spy).toHaveBeenCalledWith('scope');
+});
+
+it('gates cases.addAttachments through the shared adapter before calling the client', async () => {
+  const { client, api } = createFixture(false, false);
+  const gate = jest.spyOn(api, 'assertConditionalStep');
+  const context = makeContext({ case_id: 'case-1', attachments: [] });
+  await expect(
+    new AddAttachments(api).run('scope', {}, { handlerContext: context })
+  ).rejects.toThrow('not registered');
+  expect(gate).toHaveBeenCalledWith('scope', 'cases.addAttachments');
+  expect(client.cases.get).not.toHaveBeenCalled();
+});
 
 it('checks cancellation before the deployment gate and restores gate errors before any client calls', async () => {
   const { client, api } = createFixture();
@@ -195,7 +234,7 @@ it('checks cancellation before the deployment gate and restores gate errors befo
 
 it('preserves transported client error names in handler results', async () => {
   const { api } = createFixture();
-  Object.defineProperty(api, 'caseGet', {
+  Object.defineProperty(api, 'cases__get', {
     value: jest
       .fn()
       .mockRejectedValue(

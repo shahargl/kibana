@@ -18,15 +18,29 @@ import {
 } from './client_operations_tokens';
 import { createWorkflowCasesClient, restoreCasesErrorName } from './create_workflow_client';
 
-/** Bind one named factory to the scoped Cases client without loading the local step registry. */
+type CasesWorkerFactory =
+  | ((getClient: GetWorkflowCasesClient) => Pick<ServerHandlerStepDefinition, 'id' | 'handler'>)
+  | ((
+      getClient: GetWorkflowCasesClient,
+      isTemplatesEnabled: boolean
+    ) => Pick<ServerHandlerStepDefinition, 'id' | 'handler'>);
+
+const EXPECTED_FLAGS: Readonly<Record<string, string>> = {
+  'cases.setExtendedFields': 'templates',
+  'cases.addAttachments': 'attachments',
+};
+
+/** Bind any Cases step factory to the scoped Cases client without per-step wrapper classes. */
 export const createCasesWorker = (
   stepType: string,
-  factory: (getClient: GetWorkflowCasesClient) => ServerHandlerStepDefinition,
-  flag?: string
+  factory: CasesWorkerFactory,
+  flag?: 'templates' | 'attachments',
+  options?: readonly 'templates'[]
 ): new (api: CasesClientOperationsApi) => RemoteWorkflowStep => {
-  if (flag !== (stepType === 'cases.setExtendedFields' ? 'templates' : undefined)) {
+  if (flag !== EXPECTED_FLAGS[stepType]) {
     throw new Error(`Invalid Cases worker gate for ${stepType}`);
   }
+  const needsTemplatesOption = Boolean(options?.includes('templates'));
   class CasesWorker implements RemoteWorkflowStep {
     constructor(
       @inject(CasesClientOperationsToken) private readonly api: CasesClientOperationsApi
@@ -36,10 +50,16 @@ export const createCasesWorker = (
       return runCasesStep(
         this.api,
         async (getClient) => {
-          if (stepType === 'cases.setExtendedFields') {
+          if (stepType === 'cases.setExtendedFields' || stepType === 'cases.addAttachments') {
             await this.api.assertConditionalStep(args[0], stepType);
           }
-          const definition = factory(getClient);
+          const definition = needsTemplatesOption
+            ? factory(getClient, await this.api.templatesEnabled(args[0]))
+            : (
+                factory as (
+                  getClient: GetWorkflowCasesClient
+                ) => Pick<ServerHandlerStepDefinition, 'id' | 'handler'>
+              )(getClient);
           if (definition.id !== stepType) {
             throw new Error(`Expected workflow step ${stepType}, received ${definition.id}`);
           }

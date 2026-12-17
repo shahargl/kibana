@@ -6,8 +6,11 @@
  */
 
 import type { GetWorkflowCasesClient } from '../types';
-import type { AddAttachmentsStepInput } from '../../../common/workflows/steps/add_attachments';
-import type { CasesStepSingleCaseOutputSchema } from '../../../common/workflows/steps/shared';
+import {
+  AddAttachmentsStepTypeId,
+  type AddAttachmentsStepInput,
+} from '../../../common/workflows/steps/add_attachments';
+import { CasesStepSingleCaseOutputSchema } from '../../../common/workflows/steps/shared';
 import type { UnifiedAttachmentPayload } from '../../../common/types/domain/attachment/v2';
 import { toLegacyCaseResponse } from '../../common/attachments';
 import { createCasesStepHandler, safeParseCaseForWorkflowOutput, withCaseOwner } from './utils';
@@ -35,3 +38,9 @@ export const createAddAttachmentsHandler = (
       );
     });
   });
+
+/** Worker-safe handler definition; dynamic input schema registration remains coordinator-owned. */
+export const addAttachmentsWorkerStepDefinition = (getCasesClient: GetWorkflowCasesClient) => ({
+  id: AddAttachmentsStepTypeId,
+  handler: createAddAttachmentsHandler(getCasesClient, CasesStepSingleCaseOutputSchema),
+});

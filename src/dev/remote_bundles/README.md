@@ -37,13 +37,13 @@ export class SetTitleStep implements RemoteWorkflowStep {
 
 Most Kibana developers just want to build a feature (like adding a workflow step) without learning worker threads, remote manifests, DI tokens, or RPC wiring.
 
-Borrowing Next.js's `'use client'` / `'use server'` model lets us **pay the remoting complexity once at the boundary instead of on every step**: the platform/product team declares what runs in workers, the plugin owner declares which APIs stay on the coordinator, and contributors write ordinary code that works the same locally and remotely — with no second registration to drift out of sync.
+Borrowing Next.js's `'use client'` / `'use server'` model lets us **pay the remoting complexity once at the boundary instead of on every step**: the platform/product team declares what runs in workers, the plugin owner declares which APIs stay on the coordinator, and contributors write ordinary TypeScript that works the same locally and remotely — with no second registration to drift out of sync.
 
 | Role | Owns | Writes |
 | --- | --- | --- |
-| **Workflows team** | How steps execute in workers | `'use worker'` once on [`defineWorkerSteps`](../../platform/plugins/shared/workflows_extensions/server/step_registry/worker_step.ts#L25-L36) |
-| **Cases team (plugin owner)** | What APIs cross the boundary | `'use coordinator'` on [`client_operations_source.ts`](../../../x-pack/platform/plugins/shared/cases/server/remote/client_operations_source.ts#L8-L25) + [one shared adapter](../../../x-pack/platform/plugins/shared/cases/server/remote/run_cases_step.ts#L21-L53) |
-| **Step contributor (N+1 step)** | Step business logic | Normal step + **one registration**. No wrappers, no directives, no `server/remote/` edits. |
+| **Workflows team** | How steps execute in workers | `'use worker'` once on [`defineWorkerSteps`](../../platform/plugins/shared/workflows_extensions/server/step_registry/worker_step.ts#L180-L185) |
+| **Cases team (plugin owner)** | What APIs cross the boundary | `'use coordinator'` on [`client_operations_source.ts`](../../../x-pack/platform/plugins/shared/cases/server/remote/client_operations_source.ts#L8-L37) + [one shared adapter](../../../x-pack/platform/plugins/shared/cases/server/remote/run_cases_step.ts#L34-L72) |
+| **Step contributor (N+1 step)** | Step business logic | Normal step + **one typed ES import**. No wrappers, no directives, no `server/remote/` edits. |
 
 ### Beyond Workflows — where else `'use worker'` applies
 
@@ -66,24 +66,34 @@ These are **three separate user stories**, owned by different teams and happenin
 
 ### A. Step contributor (everyday): adding the next step (`cases.markReviewed`)
 
-We added a brand-new step ([`mark_reviewed.ts`](../../../x-pack/platform/plugins/shared/cases/server/workflows/steps/mark_reviewed.ts)) using the existing `bulkUpdate` operation. The entire registration in [`workflows/registry.ts`](../../../x-pack/platform/plugins/shared/cases/server/workflows/registry.ts#L24-L28):
+We added a brand-new step ([`mark_reviewed.ts`](../../../x-pack/platform/plugins/shared/cases/server/workflows/steps/mark_reviewed.ts)) using the existing `bulkUpdate` operation. The entire registration in [`workflows/registry.ts`](../../../x-pack/platform/plugins/shared/cases/server/workflows/registry.ts#L52-L95) is a normal typed ES import — no `modulePath`, no `exportName`, no duplicated `stepType` string:
 
 ```ts
-// AFTER: single registration used by BOTH local execution and the worker bundle
-{
-  stepType: 'cases.markReviewed',
-  modulePath: require.resolve('./steps/mark_reviewed'),
-  exportName: 'markReviewedStepDefinition',
-}
+// AFTER: plain TypeScript — shared by BOTH local execution and the worker bundle
+import { markReviewedStepDefinition } from './steps/mark_reviewed';
+
+export const casesStepRegistry = defineWorkerSteps({
+  kind: WorkflowStepKind,
+  adapter: createCasesWorker,
+  steps: [
+    getCaseStepDefinition,
+    markReviewedStepDefinition,
+    // ...all 34 Cases steps, including conditional/deferred ones:
+    { factory: setExtendedFieldsStepDefinition, flag: 'templates' },
+    { factory: createCaseFromTemplateStepDefinition, options: ['templates'] },
+    { factory: addAttachmentsWorkerStepDefinition, flag: 'attachments', localRegistration: 'deferred' },
+  ],
+});
 ```
 
 - **Zero files touched under `server/remote/`.**
-- Across Cases, **31 of 33 step wrappers were deleted** (2 exceptions remain: `addAttachments` and `createCaseFromTemplate`, which don't fit the uniform `factory(getClient)` signature).
-- Same pattern verified on a second plugin (`alerting_v2`).
+- **All 33 Cases step wrapper files were deleted (0 custom wrappers remain)** — including `addAttachments` (coordinator keeps deferred schema setup via `localRegistration: 'deferred'`, worker runs the handler through the shared adapter) and `createCaseFromTemplate` (runtime `options: ['templates']` flag passed by the shared adapter).
+- Full IDE support (autocomplete, go-to-definition, safe rename) — the bundler statically extracts module paths, export names, and `stepType` IDs from the TypeScript AST.
+- Same pattern verified on a second plugin ([`alerting_v2`](../../../x-pack/platform/plugins/shared/alerting_v2/server/lib/workflow_extensions/registry.ts)).
 
 ### B. Workflows team (one-time): `'use worker'` so one list feeds local + worker
 
-Workflows marks its registration helper once; the bundler discovers steps from it and Cases's single [`createCasesWorker`](../../../x-pack/platform/plugins/shared/cases/server/remote/run_cases_step.ts#L21-L53) adapter wraps any step factory on demand:
+Workflows marks its registration helper once; the bundler discovers steps from it and Cases's single [`createCasesWorker`](../../../x-pack/platform/plugins/shared/cases/server/remote/run_cases_step.ts#L34-L72) adapter wraps any step factory on demand:
 
 ```ts
 // workflows_extensions — written once by Workflows
@@ -96,73 +106,44 @@ export function defineWorkerSteps(registry) {
 ### C. Cases team (only when a new API is needed): `'use coordinator'`
 
 ```ts
-// BEFORE: handwritten worker proxy + coordinator method + token interface
+// BEFORE: handwritten worker proxy + coordinator method + token interface + bindings map
 // worker:      bulkUpdate: (...args) => restoreCasesErrorName(api.caseBulkUpdate(scopeId, args))
 // coordinator: caseBulkUpdate(scopeId, args) { return this.#call(scopeId, ..., (c) => c.cases.bulkUpdate(...args)); }
 
-// AFTER: declare the allowed operation once; shared provider wires both sides of the RPC
+// AFTER: declare the allowed operation ONCE — no separate bindings map or provider file
 // client_operations_source.ts
 'use coordinator';
 export const cases = {
   bulkUpdate: (client, ...args) => client.cases.bulkUpdate(...args),
 };
+```
 
-// client_operations_provider.ts (explicit RPC name mapping)
-export const bindings = { cases: { bulkUpdate: 'caseBulkUpdate' } } as const;
+- [`coordinatorFromSource`](../../core/packages/remote/common/src/coordinator_directives.ts) derives both coordinator RPC handlers and worker client proxies directly from `client_operations_source.ts` (no separate `client_operations_provider.ts` / `bindings` map).
+- During worker bundling, the [`use-coordinator-transform`](build.ts#L266) esbuild plugin ([`transformCoordinatorForWorker`](coordinator_directives.ts#L193)) strips coordinator implementations and coordinator-only imports out of `'use coordinator'` modules, emitting lightweight wire metadata (for grouped clients) or direct RPC stubs (for standalone `export async function` calls via worker-side `AsyncLocalStorage` scope propagation).
+
+### D. Build-time worker boundary diagnostics
+
+If a worker step accidentally pulls in a coordinator-only module (like `SavedObjectsClient`, `ElasticsearchService`, or a coordinator-only package), bundling fails with the exact per-step import chain and fix hint ([`formatBoundaryViolations`](build.ts#L46)):
+
+```text
+Worker bundle boundary violation(s):
+
+- cases.setTitle imports coordinator-only core server internal service "src/core/packages/saved-objects/server-internal/src/service/saved_objects_client.ts":
+    x-pack/platform/plugins/shared/cases/server/workflows/steps/simple_steps.ts
+    -> x-pack/platform/plugins/shared/cases/server/client/index.ts
+    -> src/core/packages/saved-objects/server-internal/src/service/saved_objects_client.ts
+  Fix: Move this call into a 'use coordinator' module and invoke it through the coordinator RPC boundary instead.
 ```
 
 ---
 
-## 4. How we can improve DX further (not built yet)
+## 4. What's still open for productionizing
 
-This PoC proves the responsibility split, **not** the final ergonomics. Most of today's savings come from a shared adapter and a single registry — which means we haven't yet unlocked what real compiler-driven directives could give us.
-
-Four concrete upgrades for the next iteration:
-
-### 1. Bring back normal TypeScript registration
-
-Today's `modulePath` + `exportName` strings are a DX regression — you lose autocomplete, go-to-definition, and safe rename refactoring. The compiler should derive worker entries directly from normal registrations:
-
-```ts
-// TARGET: plain TypeScript — compiler discovers & bundles it automatically
-registerStep(setTitleStepDefinition);
-```
-
-### 2. Turn `'use coordinator'` functions directly into RPC calls
-
-Instead of maintaining a separate `bindings` map, DI tokens, and a plugin-specific adapter, a plugin owner should expose a typed function once and let workers import and call it normally (with execution scope / auth propagated automatically):
-
-```ts
-// cases/server/remote/operations.ts
-'use coordinator';
-
-export async function updateCase(input: UpdateCaseInput) {
-  const client = await getScopedCasesClient();
-  return client.cases.bulkUpdate(input);
-}
-
-// Worker step simply imports and calls it — compiler generates the RPC boundary
-await updateCase(input);
-```
-
-### 3. Eliminate the remaining special-case wrappers
-
-Steps like `addAttachments` (deferred schema setup using another plugin's registry) and `createCaseFromTemplate` (runtime feature flag) needed custom wrappers only because our adapter assumed a single `factory(getClient)` signature.
-
-Separating **coordinator-side registration/schema setup** from **worker-side handler execution** removes the need for custom wrappers even when steps have complex plugin dependencies.
-
-### 4. Actionable build-time boundary errors
-
-Instead of failing at runtime when a worker accidentally pulls in a coordinator-only dependency, fail at build time with the exact import chain:
-
-```text
-cases.setTitle → getCasesClient → SavedObjectsClient
-Error: SavedObjectsClient cannot be bundled into a worker.
-Expose the needed operation from a 'use coordinator' module instead.
-```
+- **Standalone `'use coordinator'` functions in real plugins:** the bundler transform (`transformCoordinatorForWorker`) and worker-side `AsyncLocalStorage` runtime (`runWithCoordinatorScope` / `invokeCoordinatorFunction` / `bindCoordinatorFunctions`) are built and tested over real `MessageChannel` RPC, so plugins without a large existing client facade can expose plain `async function`s without writing a client proxy or DI token at all.
+- **Compiler integration:** currently runs via the standalone `src/dev/remote_bundles/cli.ts` bundler; moving discovery and transforms into Kibana's build/optimizer pipeline would make worker compilation automatic during dev and release builds.
 
 **North star:** remotability should be a property of *how* code is executed, not a separate programming model every Kibana developer has to learn — and removing it shouldn't require rewriting business logic.
 
 ---
 
-[Full diff vs. original PoC](https://github.com/shahargl/kibana/commit/1ec341cad1b6227a7d4f69c839fa32ea4bbbe3ca) · [Live tests, timings & reproduction](./compare/README.md)
+[Live tests, timings & reproduction](./compare/README.md)

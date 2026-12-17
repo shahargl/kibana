@@ -14,9 +14,8 @@ import { createCasesClientMock } from '../client/mocks';
 import { CaseSchema } from '../../common/types/domain/case/v1';
 import { createCaseResponseFixture } from '../../common/fixtures/create_case';
 import { CasesClientOperations } from './client_operations';
-import { casesProvider } from './client_operations_provider';
 import type { CasesClientOperationsApi } from './client_operations_tokens';
-import { createWorkflowCasesClient } from './create_workflow_client';
+import { casesProvider, createWorkflowCasesClient } from './create_workflow_client';
 
 const runState = {
   workflowRunId: 'trusted-run',
@@ -66,12 +65,12 @@ it('binds get and find to the original request-scoped Cases client', async () =>
     customFields: [],
   });
   client.cases.get.mockResolvedValue(response);
-  await expect(api.caseGet('run', [{ id: 'case', includeComments: false }])).resolves.toEqual(
+  await expect(api.cases__get('run', [{ id: 'case', includeComments: false }])).resolves.toEqual(
     response
   );
   expect(getClient).toHaveBeenCalledWith(request, { actionSource: expectedSource });
   expect(client.cases.get).toHaveBeenCalledWith({ id: 'case', includeComments: false });
-  await api.caseFind('run', [{ owner: ['cases'], search: 'original' }]);
+  await api.cases__find('run', [{ owner: ['cases'], search: 'original' }]);
   expect(client.cases.find).toHaveBeenCalledWith({ owner: ['cases'], search: 'original' });
   expect('invoke' in api).toBe(false);
 });
@@ -168,13 +167,13 @@ it('preserves original Cases authorization errors and refuses foreign or closed 
   const { api, client, controller, getClient } = setup();
   const denied = new Error('Original Cases authorization denied');
   client.cases.get.mockRejectedValueOnce(denied);
-  await expect(api.caseGet('run', [{ id: 'case' }])).rejects.toMatchObject({
+  await expect(api.cases__get('run', [{ id: 'case' }])).rejects.toMatchObject({
     name: denied.name,
     message: denied.message,
   });
-  await expect(api.caseGet('foreign', [{ id: 'case' }])).rejects.toThrow('Foreign scope');
+  await expect(api.cases__get('foreign', [{ id: 'case' }])).rejects.toThrow('Foreign scope');
   controller.abort();
-  await expect(api.caseGet('run', [{ id: 'case' }])).rejects.toThrow();
+  await expect(api.cases__get('run', [{ id: 'case' }])).rejects.toThrow();
   expect(getClient).toHaveBeenCalledTimes(1);
 });
 
@@ -184,7 +183,7 @@ it('refuses business calls if the scope closed while acquiring the client', asyn
     controller.abort();
     return client;
   });
-  await expect(api.caseGet('run', [{ id: 'case' }])).rejects.toThrow();
+  await expect(api.cases__get('run', [{ id: 'case' }])).rejects.toThrow();
   expect(client.cases.get).not.toHaveBeenCalled();
 });
 
@@ -209,8 +208,8 @@ it('preserves feature-gated workflow registration before any business call', asy
 it('does not expose a generic client callback over RPC', () => {
   const { api } = setup();
   const methods = Object.getOwnPropertyNames(Object.getPrototypeOf(expose(api)));
-  expect(methods).toContain('caseCreate');
-  expect(methods).toContain('caseFind');
+  expect(methods).toContain('cases__create');
+  expect(methods).toContain('cases__find');
   expect(methods).not.toContain('call');
 });
 
@@ -274,7 +273,7 @@ it('ignores a forged serialized ActionSource and derives provenance entirely fro
   try {
     const remote = openPortSession<CasesClientOperationsApi>(port1);
     openPortSession(port2, expose(api));
-    await Reflect.apply(remote.caseFind, remote, [
+    await Reflect.apply(remote.cases__find, remote, [
       'run',
       [{ owner: ['cases'] }],
       {
@@ -298,6 +297,6 @@ it('refuses a missing coordinator sidecar before acquiring a Cases client', asyn
   scopes.getRunState.mockImplementation(() => {
     throw new Error('Unknown remote run scope');
   });
-  await expect(api.caseFind('run', [{}])).rejects.toThrow('Unknown remote run scope');
+  await expect(api.cases__find('run', [{}])).rejects.toThrow('Unknown remote run scope');
   expect(getClient).not.toHaveBeenCalled();
 });

@@ -12,7 +12,7 @@ import { createRequire } from 'node:module';
 import ts from 'typescript';
 import type { RemoteModuleData } from '@kbn/core-remote-common';
 import {
-  collectWorkerBindings,
+  collectWorkerBindingsFromAst,
   isWorkerRegistry,
   type StaticData as Data,
 } from './worker_directives';
@@ -67,7 +67,8 @@ export const readRemoteManifest = (file: string): StaticRemoteModule => {
       if (ts.isIdentifier(node)) return readExport(path, node.text, ancestry);
       if (ts.isCallExpression(node) && node.arguments.length === 1) {
         const [argument] = node.arguments;
-        if (isWorkerRegistry(source, node.expression)) return collectWorkerBindings(read(argument));
+        if (isWorkerRegistry(source, node.expression))
+          return collectWorkerBindingsFromAst(source, path, argument, read);
         if (!ts.isStringLiteral(argument)) return invalid();
         if (node.expression.getText(source) === 'require.resolve') return resolve(argument.text);
         if (ts.isIdentifier(node.expression)) {
@@ -166,6 +167,7 @@ export const readRemoteManifest = (file: string): StaticRemoteModule => {
           modulePath: text(adapter.modulePath),
           exportName: text(adapter.exportName),
           flag: adapter.flag === undefined ? undefined : text(adapter.flag),
+          options: adapter.options === undefined ? undefined : list(adapter.options).map(text),
         },
       };
     }),

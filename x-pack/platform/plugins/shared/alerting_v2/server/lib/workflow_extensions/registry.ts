@@ -6,20 +6,13 @@
  */
 
 import { defineWorkerSteps } from '@kbn/workflows-extensions/server/step_registry/worker_step';
+import { createAlertWorker } from '../../remote/create_alert_step';
 import { AlertEventStorageToken, WorkflowStepKind } from '../../remote/tokens';
+import { createAlertEventHandler } from './steps/create_alert_event_handler';
 
 export const alertEventSteps = defineWorkerSteps({
   kind: WorkflowStepKind,
   needs: [AlertEventStorageToken],
-  adapter: {
-    modulePath: require.resolve('../../remote/create_alert_step'),
-    exportName: 'createAlertWorker',
-  },
-  steps: [
-    {
-      stepType: 'alerting.create_alert',
-      modulePath: require.resolve('./steps/create_alert_event_handler'),
-      exportName: 'createAlertEventHandler',
-    },
-  ],
+  adapter: createAlertWorker,
+  steps: [{ stepType: 'alerting.create_alert', factory: createAlertEventHandler }],
 });

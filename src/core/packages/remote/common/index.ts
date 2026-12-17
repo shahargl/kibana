@@ -7,8 +7,20 @@
  * License v3.0 only", or the "Server Side Public License, v 1".
  */
 
-export { coordinatorProvider } from './src/coordinator_directives';
-export type { CoordinatorProvider } from './src/coordinator_directives';
+export {
+  bindCoordinatorFunctions,
+  coordinatorFromSource,
+  coordinatorProvider,
+  coordinatorWireName,
+  invokeCoordinatorFunction,
+  runWithCoordinatorScope,
+} from './src/coordinator_directives';
+export type {
+  CoordinatorOperationsFor,
+  CoordinatorProvider,
+  CoordinatorScopeContext,
+  DerivedBindings,
+} from './src/coordinator_directives';
 export { digestRemoteSources, verifyRemoteSourceDigest } from './src/source_digest';
 export type { RemoteSourceFile, RemoteContributionSourceDigest } from './src/source_digest';
 export { expose, wrapRpcResult } from './src/expose';

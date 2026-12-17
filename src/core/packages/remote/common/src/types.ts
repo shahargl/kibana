@@ -29,11 +29,12 @@ export interface RemoteContributionDeclaration {
   readonly stepType: string;
   readonly modulePath: string;
   readonly exportName: string;
-  /** Optional owner-supplied (stepType, namedExport, flag) => constructor. */
+  /** Optional owner-supplied (stepType, namedExport, flag, options) => constructor. */
   readonly adapter?: {
     readonly modulePath: string;
     readonly exportName: string;
     readonly flag?: string;
+    readonly options?: readonly string[];
   };
 }
 

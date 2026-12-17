@@ -16,6 +16,28 @@ export type StaticData = string | StaticData[] | { [key: string]: StaticData };
 const parse = (path: string) =>
   ts.createSourceFile(path, readFileSync(path, 'utf8'), ts.ScriptTarget.Latest, true);
 
+const resolveRelativeOrPackage = (fromPath: string, request: string): string => {
+  const resolveModule = createRequire(fromPath).resolve;
+  try {
+    return resolveModule(request);
+  } catch (error) {
+    if (!request.startsWith('.')) throw error;
+    return resolveModule(`${request}.ts`);
+  }
+};
+
+const unwrap = (node: ts.Expression): ts.Expression => {
+  let current = node;
+  while (
+    ts.isAsExpression(current) ||
+    ts.isSatisfiesExpression(current) ||
+    ts.isParenthesizedExpression(current)
+  ) {
+    current = current.expression;
+  }
+  return current;
+};
+
 /** Only follow the named extension binding reached from the exported remote module. */
 export const isWorkerRegistry = (source: ts.SourceFile, callee: ts.Expression): boolean => {
   if (!ts.isIdentifier(callee)) return false;
@@ -46,59 +68,377 @@ export const isWorkerRegistry = (source: ts.SourceFile, callee: ts.Expression): 
   return false;
 };
 
-const object = (data: StaticData): Record<string, StaticData> => {
-  if (typeof data !== 'object' || Array.isArray(data)) throw new Error('Invalid worker descriptor');
-  return data;
+const findNamedImport = (
+  source: ts.SourceFile,
+  fromPath: string,
+  identifier: string
+): { modulePath: string; exportName: string } | undefined => {
+  for (const statement of source.statements) {
+    if (
+      !ts.isImportDeclaration(statement) ||
+      !ts.isStringLiteral(statement.moduleSpecifier) ||
+      statement.importClause?.isTypeOnly
+    ) {
+      continue;
+    }
+    const bindings = statement.importClause?.namedBindings;
+    if (!bindings || !ts.isNamedImports(bindings)) continue;
+    const binding = bindings.elements.find((item) => item.name.text === identifier);
+    if (!binding || binding.isTypeOnly) continue;
+    return {
+      modulePath: resolveRelativeOrPackage(fromPath, statement.moduleSpecifier.text),
+      exportName: binding.propertyName?.text ?? binding.name.text,
+    };
+  }
+  return undefined;
 };
 
-const checkExport = ({ modulePath, exportName }: Record<string, StaticData>): void => {
-  if (typeof modulePath !== 'string' || typeof exportName !== 'string') {
-    throw new Error('Expected a named worker export');
-  }
-  const found = parse(modulePath).statements.some((statement) => {
+const findExportDeclaration = (
+  source: ts.SourceFile,
+  exportName: string
+): ts.FunctionDeclaration | ts.VariableDeclaration | undefined => {
+  for (const statement of source.statements) {
     if (
       !ts.canHaveModifiers(statement) ||
       !ts.getModifiers(statement)?.some(({ kind }) => kind === ts.SyntaxKind.ExportKeyword)
-    )
-      return false;
-    if (ts.isFunctionDeclaration(statement)) return statement.name?.text === exportName;
-    return (
-      ts.isVariableStatement(statement) &&
-      statement.declarationList.declarations.some(
+    ) {
+      continue;
+    }
+    if (ts.isFunctionDeclaration(statement) && statement.name?.text === exportName) {
+      return statement;
+    }
+    if (ts.isVariableStatement(statement)) {
+      const match = statement.declarationList.declarations.find(
         ({ name }) => ts.isIdentifier(name) && name.text === exportName
-      )
-    );
-  });
-  if (!found) throw new Error(`Missing worker export ${modulePath}#${exportName}`);
+      );
+      if (match) return match;
+    }
+  }
+  return undefined;
 };
 
-/** Interpret registry data without executing the extension or importing any contributor code. */
-export const collectWorkerBindings = (data: StaticData): StaticData[] => {
-  const { kind, needs = [], steps, adapter } = object(data);
-  if (!Array.isArray(steps) || typeof kind !== 'string') throw new Error('Invalid worker registry');
-  const owner = object(adapter);
-  checkExport(owner);
-  const seen = new Set<string>();
-  return steps.map((entry) => {
-    const step = object(entry);
-    const { stepType, modulePath, exportName, flag } = step;
+const findLocalVariableInitializer = (
+  source: ts.SourceFile,
+  name: string
+): ts.Expression | undefined => {
+  for (const statement of source.statements) {
+    if (!ts.isVariableStatement(statement)) continue;
+    const match = statement.declarationList.declarations.find(
+      (decl) => ts.isIdentifier(decl.name) && decl.name.text === name
+    );
+    if (match?.initializer) return match.initializer;
+  }
+  return undefined;
+};
+
+const checkExport = ({
+  modulePath,
+  exportName,
+}: {
+  modulePath: string;
+  exportName: string;
+}): void => {
+  if (!findExportDeclaration(parse(modulePath), exportName)) {
+    throw new Error(`Missing worker export ${modulePath}#${exportName}`);
+  }
+};
+
+const resolveStaticString = (
+  source: ts.SourceFile,
+  filePath: string,
+  expr: ts.Expression,
+  visited: Set<string>
+): string | undefined => {
+  const node = unwrap(expr);
+  if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+    return node.text;
+  }
+  if (!ts.isIdentifier(node)) return undefined;
+  const key = `${filePath}#${node.text}`;
+  if (visited.has(key)) return undefined;
+  visited.add(key);
+
+  const local = findLocalVariableInitializer(source, node.text);
+  if (local) return resolveStaticString(source, filePath, local, visited);
+
+  const imported = findNamedImport(source, filePath, node.text);
+  if (!imported) return undefined;
+  const targetSource = parse(imported.modulePath);
+  const decl = findExportDeclaration(targetSource, imported.exportName);
+  if (decl && ts.isVariableDeclaration(decl) && decl.initializer) {
+    return resolveStaticString(targetSource, imported.modulePath, decl.initializer, visited);
+  }
+  return undefined;
+};
+
+const resolveObjectLiteral = (
+  source: ts.SourceFile,
+  filePath: string,
+  expr: ts.Expression,
+  visited: Set<string>
+): { source: ts.SourceFile; filePath: string; object: ts.ObjectLiteralExpression } | undefined => {
+  const node = unwrap(expr);
+  if (ts.isObjectLiteralExpression(node)) {
+    return { source, filePath, object: node };
+  }
+  if (!ts.isIdentifier(node)) return undefined;
+  const key = `obj:${filePath}#${node.text}`;
+  if (visited.has(key)) return undefined;
+  visited.add(key);
+
+  const local = findLocalVariableInitializer(source, node.text);
+  if (local) return resolveObjectLiteral(source, filePath, local, visited);
+
+  const imported = findNamedImport(source, filePath, node.text);
+  if (!imported) return undefined;
+  const targetSource = parse(imported.modulePath);
+  const decl = findExportDeclaration(targetSource, imported.exportName);
+  if (decl && ts.isVariableDeclaration(decl) && decl.initializer) {
+    return resolveObjectLiteral(targetSource, imported.modulePath, decl.initializer, visited);
+  }
+  return undefined;
+};
+
+const extractIdFromObject = (
+  source: ts.SourceFile,
+  filePath: string,
+  object: ts.ObjectLiteralExpression,
+  visited: Set<string>
+): string | undefined => {
+  let id: string | undefined;
+  for (const prop of object.properties) {
     if (
-      typeof stepType !== 'string' ||
-      !stepType ||
-      (flag !== undefined && (typeof flag !== 'string' || !flag))
+      ts.isPropertyAssignment(prop) &&
+      ((ts.isIdentifier(prop.name) && prop.name.text === 'id') ||
+        (ts.isStringLiteral(prop.name) && prop.name.text === 'id'))
     ) {
-      throw new Error('Invalid worker step or flag');
+      const value = resolveStaticString(source, filePath, prop.initializer, visited);
+      if (value) id = value;
+    } else if (ts.isSpreadAssignment(prop)) {
+      const spreadObj = resolveObjectLiteral(source, filePath, prop.expression, visited);
+      if (spreadObj) {
+        const nested = extractIdFromObject(
+          spreadObj.source,
+          spreadObj.filePath,
+          spreadObj.object,
+          visited
+        );
+        if (nested) id = nested;
+      }
     }
+  }
+  return id;
+};
+
+const findReturnedExpression = (body: ts.ConciseBody): ts.Expression | undefined => {
+  if (!ts.isBlock(body)) return body;
+  for (const statement of body.statements) {
+    if (ts.isReturnStatement(statement) && statement.expression) {
+      return statement.expression;
+    }
+  }
+  return undefined;
+};
+
+/** Statically infers stepType from a factory returning createServerStepDefinition({...}) or { id }. */
+const inferStepType = (modulePath: string, exportName: string): string => {
+  const source = parse(modulePath);
+  const decl = findExportDeclaration(source, exportName);
+  if (!decl) throw new Error(`Missing worker export ${modulePath}#${exportName}`);
+
+  let returned: ts.Expression | undefined;
+  if (ts.isFunctionDeclaration(decl) && decl.body) {
+    returned = findReturnedExpression(decl.body);
+  } else if (ts.isVariableDeclaration(decl) && decl.initializer) {
+    const init = unwrap(decl.initializer);
+    if (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) {
+      returned = findReturnedExpression(init.body);
+    }
+  }
+
+  if (returned) {
+    const expr = unwrap(returned);
+    const candidate =
+      ts.isCallExpression(expr) && expr.arguments.length >= 1 ? unwrap(expr.arguments[0]) : expr;
+    const resolved = resolveObjectLiteral(source, modulePath, candidate, new Set());
+    if (resolved) {
+      const id = extractIdFromObject(
+        resolved.source,
+        resolved.filePath,
+        resolved.object,
+        new Set()
+      );
+      if (id) return id;
+    }
+  }
+
+  throw new Error(
+    `Cannot statically infer stepType for ${modulePath}#${exportName}; provide an explicit stepType`
+  );
+};
+
+const getObjectProperties = (expr: ts.Expression): Map<string, ts.Expression> | undefined => {
+  const node = unwrap(expr);
+  if (!ts.isObjectLiteralExpression(node)) return undefined;
+  const map = new Map<string, ts.Expression>();
+  for (const prop of node.properties) {
+    if (!ts.isPropertyAssignment(prop)) {
+      throw new Error('Invalid static remote declaration');
+    }
+    if (!ts.isIdentifier(prop.name) && !ts.isStringLiteral(prop.name)) {
+      throw new Error('Invalid static remote declaration');
+    }
+    if (map.has(prop.name.text)) throw new Error('Invalid static remote declaration');
+    map.set(prop.name.text, prop.initializer);
+  }
+  return map;
+};
+
+const resolveExportRef = (
+  source: ts.SourceFile,
+  filePath: string,
+  expr: ts.Expression,
+  read: (node: ts.Expression) => StaticData
+): { modulePath: string; exportName: string } => {
+  const node = unwrap(expr);
+  if (ts.isIdentifier(node)) {
+    const imported = findNamedImport(source, filePath, node.text);
+    if (!imported) {
+      throw new Error(
+        `Invalid static remote declaration: "${node.text}" must be a named ES import`
+      );
+    }
+    checkExport(imported);
+    return imported;
+  }
+  const data = read(node);
+  if (
+    typeof data !== 'object' ||
+    Array.isArray(data) ||
+    typeof data.modulePath !== 'string' ||
+    typeof data.exportName !== 'string'
+  ) {
+    throw new Error('Expected a named worker export');
+  }
+  const ref = { modulePath: data.modulePath, exportName: data.exportName };
+  checkExport(ref);
+  return ref;
+};
+
+/** Interpret registry AST (typed imports or explicit descriptors) without executing plugin code. */
+export const collectWorkerBindingsFromAst = (
+  source: ts.SourceFile,
+  filePath: string,
+  argument: ts.Expression,
+  read: (node: ts.Expression) => StaticData
+): StaticData[] => {
+  const props = getObjectProperties(argument);
+  if (!props) throw new Error('Invalid worker registry');
+
+  const kindExpr = props.get('kind');
+  const adapterExpr = props.get('adapter');
+  const stepsExpr = props.get('steps');
+  if (!kindExpr || !adapterExpr || !stepsExpr) throw new Error('Invalid worker registry');
+
+  const kind = read(kindExpr);
+  if (typeof kind !== 'string') throw new Error('Invalid worker registry');
+
+  const needsExpr = props.get('needs');
+  const needs = needsExpr ? read(needsExpr) : [];
+  if (!Array.isArray(needs)) throw new Error('Invalid worker registry');
+
+  const owner = resolveExportRef(source, filePath, adapterExpr, read);
+
+  const stepsNode = unwrap(stepsExpr);
+  if (!ts.isArrayLiteralExpression(stepsNode)) throw new Error('Invalid worker registry');
+
+  const seen = new Set<string>();
+  return stepsNode.elements.map((element) => {
+    if (ts.isSpreadElement(element)) throw new Error('Invalid static remote declaration');
+    const item = unwrap(element);
+
+    let ref: { modulePath: string; exportName: string };
+    let stepType: string;
+    let flag: string | undefined;
+    let options: string[] | undefined;
+
+    if (ts.isIdentifier(item)) {
+      ref = resolveExportRef(source, filePath, item, read);
+      stepType = inferStepType(ref.modulePath, ref.exportName);
+    } else {
+      const stepProps = getObjectProperties(item);
+      if (!stepProps) throw new Error('Invalid static remote declaration');
+
+      const factoryExpr = stepProps.get('factory');
+      if (factoryExpr) {
+        ref = resolveExportRef(source, filePath, factoryExpr, read);
+      } else {
+        const modulePathExpr = stepProps.get('modulePath');
+        const exportNameExpr = stepProps.get('exportName');
+        if (!modulePathExpr || !exportNameExpr) {
+          throw new Error('Expected a named worker export');
+        }
+        const modulePath = read(modulePathExpr);
+        const exportName = read(exportNameExpr);
+        if (typeof modulePath !== 'string' || typeof exportName !== 'string') {
+          throw new Error('Expected a named worker export');
+        }
+        ref = { modulePath, exportName };
+        checkExport(ref);
+      }
+
+      const stepTypeExpr = stepProps.get('stepType');
+      if (stepTypeExpr) {
+        const rawStepType = read(stepTypeExpr);
+        if (typeof rawStepType !== 'string' || !rawStepType) {
+          throw new Error('Invalid worker step or flag');
+        }
+        stepType = rawStepType;
+      } else {
+        stepType = inferStepType(ref.modulePath, ref.exportName);
+      }
+
+      const flagExpr = stepProps.get('flag');
+      if (flagExpr) {
+        const rawFlag = read(flagExpr);
+        if (typeof rawFlag !== 'string' || !rawFlag) {
+          throw new Error('Invalid worker step or flag');
+        }
+        flag = rawFlag;
+      }
+
+      const optionsExpr = stepProps.get('options');
+      if (optionsExpr) {
+        const rawOptions = read(optionsExpr);
+        if (
+          !Array.isArray(rawOptions) ||
+          rawOptions.some((opt) => typeof opt !== 'string' || !opt)
+        ) {
+          throw new Error('Invalid worker step options');
+        }
+        if (rawOptions.length > 0) {
+          options = rawOptions as string[];
+        }
+      }
+    }
+
     if (seen.has(stepType)) throw new Error(`Duplicate worker step: ${stepType}`);
     seen.add(stepType);
-    checkExport(step);
+
+    const adapterData: Record<string, StaticData> = {
+      modulePath: owner.modulePath,
+      exportName: owner.exportName,
+    };
+    if (flag !== undefined) adapterData.flag = flag;
+    if (options !== undefined) adapterData.options = options;
+
     return {
       kind,
       needs,
       stepType,
-      modulePath,
-      exportName,
-      adapter: flag === undefined ? owner : { ...owner, flag },
+      modulePath: ref.modulePath,
+      exportName: ref.exportName,
+      adapter: adapterData,
     };
   });
 };

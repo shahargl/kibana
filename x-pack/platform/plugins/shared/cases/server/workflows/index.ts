@@ -7,14 +7,18 @@
 
 import type { KibanaRequest } from '@kbn/core/server';
 import type { ServerHandlerStepDefinition } from '@kbn/workflows-extensions/server';
-import type { GetWorkflowCasesClient } from './types';
 import { registerWorkerSteps } from '@kbn/workflows-extensions/server/step_registry/worker_step';
 import type { CasesServerSetupDependencies } from '../types';
 import type { CasesClient } from '../client';
 import type { UnifiedAttachmentTypeRegistry } from '../attachment_framework/unified_attachment_registry';
+import type { GetWorkflowCasesClient } from './types';
 
 import { casesStepRegistry } from './registry';
-import { createCaseFromTemplateStepDefinition } from './steps/create_case_from_template';
+
+type CasesStepFactory = (
+  getClient: GetWorkflowCasesClient,
+  isTemplatesEnabled: boolean
+) => ServerHandlerStepDefinition;
 
 export function registerCaseWorkflowSteps(
   workflowsExtensions: CasesServerSetupDependencies['workflowsExtensions'],
@@ -35,23 +39,19 @@ export function registerCaseWorkflowSteps(
 
   registerWorkerSteps(
     casesStepRegistry,
-    (factory: (getClient: GetWorkflowCasesClient) => ServerHandlerStepDefinition) =>
-      factory(getCasesClient),
-    { templates: isTemplatesEnabled },
+    (factory, { options }) => {
+      const fn = factory as CasesStepFactory;
+      return options?.includes('templates')
+        ? fn(getCasesClient, isTemplatesEnabled)
+        : fn(getCasesClient, false);
+    },
+    { templates: isTemplatesEnabled, attachments: isCasesAttachmentsEnabled },
     (step) => workflowsExtensions.registerStepDefinition(step)
   );
 
-  // `cases.createCaseFromTemplate` is registered in every flag state: with the templates feature
-  // on it prefers a `cases-template` saved object (server-side expansion pins the version); with it
-  // off it falls back to the per-space configuration templates. The flag is threaded in so the step
-  // knows which lookup to try first.
-  workflowsExtensions.registerStepDefinition(
-    createCaseFromTemplateStepDefinition(getCasesClient, isTemplatesEnabled)
-  );
-
-  // `cases.addAttachments` is registered separately from the uniform registry:
-  // it is flag-gated, needs the attachment registry, and must defer until
-  // solution-contributed types have registered (see `waitForStartServices`).
+  // `cases.addAttachments` builds its dynamic schema after solution-contributed attachment
+  // types have registered (`waitForStartServices`). Its worker handler still shares the
+  // unified registry and adapter above.
   if (isCasesAttachmentsEnabled) {
     workflowsExtensions.registerStepDefinition(async () => {
       await waitForStartServices();

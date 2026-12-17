@@ -5,12 +5,20 @@
  * 2.0.
  */
 
-import { remotable } from '@kbn/core-remote-common';
-import { casesProvider, type CasesOperations } from './client_operations_provider';
+import {
+  coordinatorFromSource,
+  remotable,
+  type CoordinatorOperationsFor,
+} from '@kbn/core-remote-common';
+import type { CasesClient } from '../client';
 import { CasesCoordinator } from './client_operations_runtime';
 import * as operations from './client_operations_source';
 
-export interface CasesClientOperations extends CasesOperations {}
+const casesProvider = coordinatorFromSource<CasesClient, typeof operations>(operations);
+
+type CasesOperations = CoordinatorOperationsFor<typeof operations>;
+
+export interface CasesClientOperations extends CasesCoordinator, CasesOperations {}
 
 @remotable()
 export class CasesClientOperations extends CasesCoordinator {

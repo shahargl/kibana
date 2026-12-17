@@ -37,7 +37,7 @@ export function loadExport(
     const { adapter, stepType } = contribution;
     const adapt = loadExport(adapter.modulePath, adapter.exportName, loaded);
     if (typeof adapt !== 'function') throw new Error(`Invalid adapter for ${stepType}`);
-    return adapt(stepType, value, adapter.flag);
+    return adapt(stepType, value, adapter.flag, adapter.options);
   }
   return value;
 }

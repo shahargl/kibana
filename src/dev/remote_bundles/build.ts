@@ -9,7 +9,7 @@
 
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
-import { build } from 'esbuild';
+import { build, type Metafile } from 'esbuild';
 import { getJsSourceSync } from '@kbn/peggy';
 import { selectRemoteDeclarations } from '@kbn/core-remote-common';
 import type {
@@ -18,11 +18,96 @@ import type {
   RemoteSelectionReport,
 } from '@kbn/core-remote-common';
 import { readRemoteManifest } from './manifest';
-import { validateCoordinators } from './coordinator_directives';
+import {
+  hasCoordinatorDirective,
+  transformCoordinatorForWorker,
+  validateCoordinators,
+} from './coordinator_directives';
 import { measureStepChunks, type StepChunkSize } from './step_chunk_sizes';
 import { collectRemoteSourceDigests } from './source_digests';
 
 const MAX_STEP_EXCLUSIVE_BYTES = 256 * 1024;
+
+const COORDINATOR_ONLY_CORE_PATTERN =
+  /src\/core\/packages\/(?:(?:saved-objects|elasticsearch)\/server-internal\/|http\/server-internal\/src\/http_server\.ts)/;
+
+const describeForbiddenReason = (path: string, isCoordinatorProvider: boolean): string => {
+  if (isCoordinatorProvider) return 'coordinator provider module';
+  if (COORDINATOR_ONLY_CORE_PATTERN.test(path)) {
+    return 'coordinator-only core server internal service';
+  }
+  if (/(?:kbn-repo-(?:info|packages)|@kbn\/repo-(?:info|packages))\//.test(path)) {
+    return 'build-time repo metadata package';
+  }
+  return 'UI or disallowed runtime package';
+};
+
+/** Finds the shortest import chain from worker entrypoints/steps to each forbidden module. */
+export const formatBoundaryViolations = (
+  metafile: Metafile,
+  contributions: ReadonlyArray<{ readonly stepType: string; readonly modulePath: string }>,
+  forbidden: readonly string[],
+  coordinatorFiles: ReadonlySet<string>,
+  canonical: (path: string) => string = (path) =>
+    existsSync(path) ? realpathSync(path) : resolve(path)
+): string => {
+  const stepByCanonical = new Map<string, string>();
+  for (const { stepType, modulePath } of contributions) {
+    stepByCanonical.set(canonical(modulePath), stepType);
+  }
+
+  const reverseEdges = new Map<string, string[]>();
+  for (const [importer, info] of Object.entries(metafile.inputs)) {
+    for (const edge of info.imports) {
+      const list = reverseEdges.get(edge.path) ?? [];
+      list.push(importer);
+      reverseEdges.set(edge.path, list);
+    }
+  }
+
+  const traceChain = (target: string): { stepType?: string; chain: string[] } => {
+    const queue: Array<{ node: string; trail: string[] }> = [{ node: target, trail: [target] }];
+    const visited = new Set<string>([target]);
+    let fallback: string[] | undefined;
+
+    while (queue.length > 0) {
+      const current = queue.shift()!;
+      const stepType = stepByCanonical.get(canonical(current.node));
+      if (stepType) {
+        return { stepType, chain: [...current.trail].reverse() };
+      }
+      const importers = reverseEdges.get(current.node) ?? [];
+      if (importers.length === 0 && !fallback) {
+        fallback = [...current.trail].reverse();
+      }
+      for (const importer of importers) {
+        if (visited.has(importer)) continue;
+        visited.add(importer);
+        queue.push({ node: importer, trail: [...current.trail, importer] });
+      }
+    }
+    return { chain: fallback ?? [target] };
+  };
+
+  const blocks = forbidden.map((file) => {
+    const { stepType, chain } = traceChain(file);
+    const reason = describeForbiddenReason(file, coordinatorFiles.has(canonical(file)));
+    const header = stepType ? `  ${stepType}:` : '  worker graph:';
+    const formattedChain = chain.map((node, index) =>
+      index === 0 ? `    ${node}` : `    -> ${node}`
+    );
+    return [
+      header,
+      ...formattedChain,
+      `    Reason: ${reason}`,
+      `    Fix: Move this operation into a 'use coordinator' module instead of importing it in a worker.`,
+    ].join('\n');
+  });
+
+  return `Worker boundary violation (${forbidden.length} forbidden input${
+    forbidden.length === 1 ? '' : 's'
+  }):\n${blocks.join('\n\n')}`;
+};
 
 export interface RemoteBundle {
   readonly entry: string;
@@ -135,7 +220,7 @@ export const buildRemoteBundle = async ({
       return [
         `[${name}]: ${loadAdapter}(${JSON.stringify(stepType)}, source[${name}], ${JSON.stringify(
           adapter.flag
-        )})`,
+        )}, ${JSON.stringify(adapter.options)})`,
       ];
     });
     if (!adapted.length) return `${key}: () => import(${key})`;
@@ -177,6 +262,20 @@ export const buildRemoteBundle = async ({
     loader: { '.text': 'text' },
     tsconfigRaw: { compilerOptions: { experimentalDecorators: true } },
     plugins: [
+      {
+        name: 'use-coordinator-transform',
+        setup(bundler) {
+          bundler.onLoad({ filter: /\.(?:[cm]?ts|[cm]?js)$/ }, ({ path }) => {
+            if (path.includes('node_modules')) return null;
+            const text = readFileSync(path, 'utf8');
+            if (!text.includes('use coordinator') || !hasCoordinatorDirective(text)) return null;
+            return {
+              contents: transformCoordinatorForWorker(text),
+              loader: 'js',
+            };
+          });
+        },
+      },
       {
         name: 'peggy',
         setup(bundler) {
@@ -236,6 +335,7 @@ export const buildRemoteBundle = async ({
   const forbidden = Object.keys(result.metafile.inputs).filter(
     (path) =>
       coordinatorFiles.has(canonical(path)) ||
+      COORDINATOR_ONLY_CORE_PATTERN.test(path) ||
       /(?:kbn-repo-(?:info|packages)|@kbn\/repo-(?:info|packages))\//.test(path) ||
       /node_modules\/(?:@elastic\/(?:eui|charts)|@emotion\/|react(?:-dom)?\/|lodash(?:-es)?\/(?:lodash|fp)\.js|lodash\/fp\/index\.js)/.test(
         path
@@ -243,7 +343,17 @@ export const buildRemoteBundle = async ({
   );
   writeFileSync(join(outdir, 'metafile.json'), JSON.stringify(result.metafile, null, 2));
   writeFileSync(join(outdir, 'forbidden_inputs.json'), JSON.stringify(forbidden, null, 2));
-  if (forbidden.length) throw new Error(`Forbidden worker inputs:\n${forbidden.join('\n')}`);
+  if (forbidden.length) {
+    throw new Error(
+      formatBoundaryViolations(
+        result.metafile,
+        contributions,
+        forbidden,
+        coordinatorFiles,
+        canonical
+      )
+    );
+  }
   const stepChunks = measureStepChunks(result.metafile, contributions);
   writeFileSync(join(outdir, 'step_chunks.json'), JSON.stringify(stepChunks, null, 2));
   const oversized = stepChunks.filter(
