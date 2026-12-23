@@ -19,6 +19,7 @@ import type {
   CreateWorkflowCommand,
   EsWorkflow,
   EsWorkflowStepExecution,
+  ExecutionIdentityFilters,
   ExecutionStatus,
   ExecutionType,
   TriggerSchemaOptions,
@@ -83,7 +84,6 @@ import type {
   SearchStepExecutionsParams,
 } from './workflows_management_api';
 
-import type { ExecutionIdentityFilters } from '../../common/execution_identity_filters';
 import type { WorkflowFormStatus } from '../../common/forms';
 import type {
   RestoreWorkflowVersionResponseDto,
