@@ -156,3 +156,31 @@ export const taskExecutionControlMapping: SavedObjectsTypeMappingDefinition = {
   dynamic: false,
   properties: {},
 };
+
+// Only index fields required for invalidation in-use checks and owner diagnostics.
+export const executionCredentialMapping: SavedObjectsTypeMappingDefinition = {
+  dynamic: false,
+  properties: {
+    credentialType: {
+      type: 'keyword',
+      ignore_above: 1024,
+    },
+    ownerType: {
+      type: 'keyword',
+      ignore_above: 1024,
+    },
+    apiKeys: {
+      dynamic: false,
+      properties: {
+        esKeyId: {
+          type: 'keyword',
+          ignore_above: 1024,
+        },
+        uiamKeyId: {
+          type: 'keyword',
+          ignore_above: 1024,
+        },
+      },
+    },
+  },
+};
