@@ -72,6 +72,45 @@ export class WorkflowEditorPage {
     await this.accessMode.waitFor({ state: 'visible' });
   }
 
+  async openAccessAndRunAs(): Promise<void> {
+    await this.page.testSubj.locator('appHeader').hover();
+    await this.page.testSubj.click('~shareTopNavButton');
+    await this.page.testSubj.locator('runAsModeSelector').waitFor({ state: 'visible' });
+  }
+
+  async selectOwnerMode(): Promise<void> {
+    await this.page.testSubj.click('runAsModeOwner');
+  }
+
+  async selectInitiatorMode(): Promise<void> {
+    await this.page.testSubj.click('runAsModeInitiator');
+  }
+
+  async hoverDisabledRunAsOption(option: 'Owner' | 'Initiator'): Promise<void> {
+    // EUI routes pointer events over a disabled button to its tooltip anchor.
+    await this.page.testSubj.locator(`runAsMode${option}`).hover({ force: true });
+  }
+
+  async openSavedRunAsPicker(): Promise<void> {
+    await this.setCursorToText('run_as: ');
+    await this.page.keyboard.press('End');
+    await this.page.keyboard.press('Control+Space');
+    await this.page.testSubj.locator('runAsModeSelector').waitFor({ state: 'visible' });
+  }
+
+  async closeAccessAndRunAs(action: 'apply' | 'cancel'): Promise<void> {
+    const apply = this.page.testSubj.locator('workflowAccessAndRunAsApply');
+    if (action === 'apply') {
+      await apply.click();
+    } else {
+      await this.page
+        .getByRole('dialog')
+        .getByRole('button', { name: 'Cancel', exact: true })
+        .click();
+    }
+    await apply.waitFor({ state: 'hidden' });
+  }
+
   async hoverDisabledAccessButton(): Promise<void> {
     await this.page.testSubj.locator('appHeader').hover();
     await this.page.testSubj.locator('~shareTopNavButton').hover({ force: true });
@@ -618,6 +657,12 @@ export class WorkflowEditorPage {
       state: 'visible',
     });
     await this.page.testSubj.click('confirmModalConfirmButton');
+  }
+
+  async submitTestRun(target: 'workflow' | 'step'): Promise<void> {
+    await this.page.testSubj.click(
+      target === 'step' ? 'workflowSubmitStepRun' : 'executeWorkflowButton'
+    );
   }
 
   async executeWorkflowFromBottomBar(inputs: Record<string, unknown>): Promise<void> {
