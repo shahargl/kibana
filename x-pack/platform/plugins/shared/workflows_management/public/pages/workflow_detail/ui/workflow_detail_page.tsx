@@ -437,6 +437,7 @@ export function WorkflowDetailPage({ id }: { id?: string }) {
       <EuiFlexItem grow={false}>
         <WorkflowDetailHeader
           isLoading={isLoadingWorkflow}
+          onEditGranted={id ? () => loadWorkflow({ id }) : undefined}
           highlightDiff={highlightDiff}
           setHighlightDiff={setHighlightDiff}
           onOpenExecutionList={canShowExecutionUi && id ? onOpenExecutionList : undefined}

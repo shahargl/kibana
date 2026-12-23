@@ -125,6 +125,25 @@ describe('saveYamlThunk', () => {
       expect(store.getState().detail.pendingAccess).toBeUndefined();
     });
 
+    it('includes named grants in the first create request without a follow-up write', async () => {
+      const access = {
+        access_mode: 'private' as const,
+        entries: [{ type: 'user' as const, id: 'bob-uid', role: 'executor' as const }],
+      };
+      mockWorkflowApi.createWorkflow.mockResolvedValue({ ...original, yaml: ownerYaml });
+      store.dispatch(setYamlString(ownerYaml));
+      store.dispatch(setPendingAccess({ ownerMode: true, value: access }));
+      await store.dispatch(saveYamlThunk());
+      expect(mockWorkflowApi.createWorkflow).toHaveBeenCalledTimes(1);
+      expect(mockWorkflowApi.createWorkflow).toHaveBeenCalledWith({
+        yaml: ownerYaml,
+        access_control: access,
+      });
+      expect(mockWorkflowApi.updateWorkflow).not.toHaveBeenCalled();
+      expect(mockServices.http.put).not.toHaveBeenCalled();
+      expect(store.getState().detail.pendingAccess).toBeUndefined();
+    });
+
     it('never copies public access into Owner unless explicitly selected for this entry', async () => {
       store.dispatch(setWorkflow(original));
       store.dispatch(setYamlString(ownerYaml));

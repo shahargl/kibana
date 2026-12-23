@@ -39,7 +39,7 @@ const workflow = createMockWorkflowDetailDto({
 const setup = (overrides: Partial<WorkflowDetailDto> = {}, enabled = true) => {
   const store = createMockStore();
   store.dispatch(setWorkflow({ ...workflow, ...overrides }));
-  store.dispatch(setYamlString(workflow.yaml));
+  store.dispatch(setYamlString(overrides.yaml ?? workflow.yaml));
   const { result } = renderHook(() => useRunAsBadges(enabled, true), {
     wrapper: ({ children }) => <TestWrapper store={store}>{children}</TestWrapper>,
   });
@@ -55,10 +55,36 @@ describe('Run as header badges', () => {
     mockHttp.post.mockResolvedValue(undefined);
   });
 
+  it.each([
+    ['owner', 'Owner', 'Workflow owner: Alice'],
+    ['initiator', 'Initiator', 'Workflow owner: Alice'],
+    [
+      'kibana/investigation-reader',
+      'Service account',
+      'Service account: kibana/investigation-reader · Workflow owner: Alice',
+    ],
+  ])(
+    'shows only the mode for %s and keeps the full identity in the tooltip',
+    (value, label, tooltip) => {
+      const { result } = setup({
+        yaml: `settings:\n  run_as: ${value}\nsteps: []`,
+        run_as_needs_repair: false,
+      });
+      expect(result.current[0]).toMatchObject({ label: `Run as: ${label}`, tooltip });
+    }
+  );
+
+  it('hides the Run as mode badge when settings.run_as is omitted', () => {
+    const { result } = setup({
+      yaml: 'steps: []',
+      run_as_needs_repair: false,
+    });
+    expect(result.current).toEqual([]);
+  });
+
   it('repairs with unchanged YAML, handles a 204 and refreshes status without a workflow write', async () => {
-    const { store, result, repair } = setup();
+    const { store, repair } = setup();
     expect(selectHasChanges(store.getState())).toBe(false);
-    expect(result.current[0].label).toContain('Owner: Alice');
     await act(async () => {
       await repair()?.onClick?.();
     });

@@ -6,7 +6,7 @@
  */
 
 import { isEqual } from 'lodash';
-import { type Document, isMap, isSeq, parseDocument } from 'yaml';
+import { type Document, parseDocument } from 'yaml';
 import type { AccessControlInput } from '@kbn/entity-access-control';
 import { i18n } from '@kbn/i18n';
 import type {
@@ -14,7 +14,7 @@ import type {
   WorkflowAccessControlRole,
   WorkflowDetailDto,
 } from '@kbn/workflows';
-import { findRunAsMode } from '@kbn/workflows';
+import { findRunAsMode, getInitiatorTriggerRestriction } from '@kbn/workflows';
 
 export type WorkflowAccessInput = AccessControlInput<WorkflowAccessControlRole>;
 
@@ -23,8 +23,26 @@ export interface PendingAccess {
   ownerMode: boolean;
 }
 
+const toPlainObject = (document: Document): Record<string, unknown> | undefined => {
+  try {
+    const value: unknown = document.toJS({ maxAliasCount: 25 });
+    return value && typeof value === 'object' && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
 export const readRunAs = (document: Document): string | undefined => {
-  const value = document.getIn(['settings', 'run_as']);
+  const raw = document.getIn(['settings', 'run_as']);
+  const settings = toPlainObject(document)?.settings;
+  const value =
+    typeof raw === 'string'
+      ? raw
+      : settings && typeof settings === 'object' && !Array.isArray(settings)
+        ? (settings as Record<string, unknown>).run_as
+        : undefined;
   return typeof value === 'string' && value ? (findRunAsMode(value) ?? value) : undefined;
 };
 
@@ -34,17 +52,30 @@ export const noInitiatorMessage = i18n.translate('workflows.editor.runAs.noIniti
 
 /** Check triggers in the current draft, which the server's saved permissions cannot see. */
 export const getInitiatorRestriction = (document: Document): RunAsPermissionReason | undefined => {
-  const triggers = document.get('triggers', true);
-  if (!isSeq(triggers)) return;
-  for (const trigger of triggers.items.filter(isMap)) {
-    const type = trigger.get('type');
-    if (type === 'scheduled') return 'has_schedule';
-    if (type === 'alert') return 'has_alert_action';
-    if (type !== 'manual' && type !== 'page') return 'has_event_trigger';
-  }
+  const triggers = toPlainObject(document)?.triggers;
+  if (!Array.isArray(triggers)) return undefined;
+  return getInitiatorTriggerRestriction(
+    triggers.map((trigger) =>
+      trigger && typeof trigger === 'object' && !Array.isArray(trigger)
+        ? (trigger as { type?: unknown })
+        : null
+    )
+  );
 };
 
 export const isOwnerMode = (yaml: string): boolean => readRunAs(parseDocument(yaml)) === 'owner';
+
+/** Determines whether a persisted workflow is in Owner mode, preferring the resolved definition. */
+export const isPersistedOwnerMode = (
+  workflow?: Pick<WorkflowDetailDto, 'definition' | 'yaml'> | null
+): boolean => {
+  if (!workflow) return false;
+  const runAs = workflow.definition?.settings?.run_as;
+  if (typeof runAs === 'string') {
+    return findRunAsMode(runAs) === 'owner';
+  }
+  return isOwnerMode(workflow.yaml);
+};
 
 export const canManageAccess = (workflow?: WorkflowDetailDto): boolean =>
   !workflow || workflow.permissions?.manage === true;
@@ -54,7 +85,7 @@ export const getAccessDefault = (
   workflow: WorkflowDetailDto | undefined,
   ownerMode: boolean
 ): WorkflowAccessInput => {
-  if (ownerMode && (!workflow || !isOwnerMode(workflow.yaml))) {
+  if (ownerMode && (!workflow || !isPersistedOwnerMode(workflow))) {
     return { access_mode: 'private', entries: [] };
   }
   return {

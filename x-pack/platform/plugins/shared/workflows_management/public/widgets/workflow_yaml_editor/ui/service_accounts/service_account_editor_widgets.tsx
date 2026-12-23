@@ -547,7 +547,8 @@ export const ServiceAccountEditorWidgets = ({
           css={css({
             width: 460,
             maxWidth: 'calc(100vw - 32px)',
-            maxHeight: 'min(640px, 70vh)',
+            // Monaco anchors the picker above or below a line, including at mid-viewport.
+            maxHeight: 'min(640px, calc(50vh - 32px))',
             overflowY: 'auto',
           })}
           onKeyDown={(event: React.KeyboardEvent<HTMLDivElement>) => {
