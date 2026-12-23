@@ -266,8 +266,9 @@ from the header or the YAML editor, apply the draft changes, then save the workf
   public workflow. To share on creation, select **Public** before saving, or include
   `"access_control": { "access_mode": "public", "entries": [] }` alongside `yaml` in
   the create request. Later saves that stay in Owner keep the current access settings.
-  To share with specific people in the UI, save privately first, then add them as viewers,
-  executors or editors. Editors can change steps, including connectors, that run as the creator.
+  To share with specific people, keep **Private**, add users and assign each a **Viewer**,
+  **Executor** or **Editor** role before the first save. Editors can change steps, including
+  connectors, that run as the creator.
 - `initiator`: runs as the person who starts the workflow. Schedules, events and alert
   actions cannot use this mode. Approving a paused run does not change its identity.
 - A service account ID: runs as the selected account. An editor with bind permission can
