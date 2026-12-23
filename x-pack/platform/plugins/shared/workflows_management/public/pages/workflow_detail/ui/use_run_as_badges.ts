@@ -93,23 +93,29 @@ export const useRunAsBadges = (enabled: boolean, canEdit: boolean): AppHeaderBad
   return useMemo(() => {
     if (!enabled) return [];
     const name = getOwnerName(workflow);
-    const mode = runAs && findRunAsMode(runAs);
-    const identity = mode
-      ? runAsLabels[mode]
-      : (runAs ??
-        i18n.translate('workflows.runAs.unset', {
-          defaultMessage: 'Not set',
-        }));
-    const badges: AppHeaderBadge[] = [
-      {
-        label: i18n.translate('workflows.runAs.header', {
-          defaultMessage: 'Run as: {identity} · Owner: {name}',
-          values: { identity, name },
-        }),
-        color: 'primary',
-        'data-test-subj': 'workflowRunAsBadge',
-      },
-    ];
+    const mode = runAs ? (findRunAsMode(runAs) ?? 'service_account') : undefined;
+    const badges: AppHeaderBadge[] = mode
+      ? [
+          {
+            label: i18n.translate('workflows.runAs.headerMode', {
+              defaultMessage: 'Run as: {identity}',
+              values: { identity: runAsLabels[mode] },
+            }),
+            tooltip:
+              mode === 'service_account' && runAs
+                ? i18n.translate('workflows.runAs.headerAccountTooltip', {
+                    defaultMessage: 'Service account: {account} · Workflow owner: {name}',
+                    values: { account: runAs, name },
+                  })
+                : i18n.translate('workflows.runAs.headerOwnerTooltip', {
+                    defaultMessage: 'Workflow owner: {name}',
+                    values: { name },
+                  }),
+            color: 'hollow',
+            'data-test-subj': 'workflowRunAsBadge',
+          },
+        ]
+      : [];
     if (workflow?.run_as_error) {
       badges.push({
         label: i18n.translate('workflows.runAs.ownerUnavailable', {
@@ -120,8 +126,7 @@ export const useRunAsBadges = (enabled: boolean, canEdit: boolean): AppHeaderBad
         'data-test-subj': 'workflowRunAsError',
       });
     } else if (workflow?.run_as_needs_repair) {
-      const canRepair =
-        canEdit && workflow.run_as_owner?.profile_uid && workflow.run_as_permissions?.owner.allowed;
+      const canRepair = canEdit && workflow.run_as_permissions?.owner.allowed;
       badges.push({
         label: i18n.translate('workflows.runAs.needsRepair', { defaultMessage: 'Needs repair' }),
         color: 'warning',

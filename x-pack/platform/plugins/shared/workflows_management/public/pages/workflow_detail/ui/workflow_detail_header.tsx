@@ -126,6 +126,7 @@ const useWorkflowDetailHeaderBack = (): AppHeaderBack => {
 
 export interface WorkflowDetailHeaderProps {
   isLoading: boolean;
+  onEditGranted?: () => void;
   // TODO: manage it in a workflow state context
   highlightDiff: boolean;
   setHighlightDiff: React.Dispatch<React.SetStateAction<boolean>>;
@@ -136,6 +137,7 @@ export interface WorkflowDetailHeaderProps {
 export const WorkflowDetailHeader = React.memo(
   ({
     isLoading,
+    onEditGranted,
     highlightDiff,
     setHighlightDiff,
     onOpenExecutionList,
@@ -600,8 +602,10 @@ export const WorkflowDetailHeader = React.memo(
       saveWorkflowTooltipContent,
     ]);
 
+    // An administrator can manage sharing without permission to save the workflow.
+    const showRunAsPanel = modesEnabled && (canSaveWorkflow || !canManageAccess);
     const share = useMemo(() => {
-      if (modesEnabled && !isManagedWorkflow) {
+      if (showRunAsPanel && !isManagedWorkflow) {
         return {
           label: accessAndRunAsTitle,
           onClick: () => setIsAccessOpen(true),
@@ -629,7 +633,7 @@ export const WorkflowDetailHeader = React.memo(
           : undefined,
       };
     }, [
-      modesEnabled,
+      showRunAsPanel,
       canSaveWorkflow,
       isYamlSynced,
       isViewingExecution,
@@ -659,9 +663,13 @@ export const WorkflowDetailHeader = React.memo(
           onClose={closeSettings}
           readOnly={isSettingsReadOnly}
         />
-        {isAccessOpen && modesEnabled && <RunAsPanel onClose={() => setIsAccessOpen(false)} />}
-        {isAccessOpen && !modesEnabled && workflow && (
-          <WorkflowAccessControlModal workflow={workflow} onClose={() => setIsAccessOpen(false)} />
+        {isAccessOpen && showRunAsPanel && <RunAsPanel onClose={() => setIsAccessOpen(false)} />}
+        {isAccessOpen && !showRunAsPanel && workflow && (
+          <WorkflowAccessControlModal
+            workflow={workflow}
+            onClose={() => setIsAccessOpen(false)}
+            onEditGranted={modesEnabled ? onEditGranted : undefined}
+          />
         )}
         {isFormShareOpen && workflowId && savedFormTrigger && (
           <WorkflowFormShareModal

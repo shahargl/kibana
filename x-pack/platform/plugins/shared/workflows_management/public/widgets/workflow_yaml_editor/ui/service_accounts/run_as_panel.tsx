@@ -191,23 +191,25 @@ export const RunAsPanel = ({
       </>
     );
   const actions = (
-    <EuiFlexGroup alignItems="center" gutterSize="s" responsive={false}>
-      <EuiText size="xs" color="subdued" css={css({ marginRight: 'auto' })}>
+    <EuiFlexGroup direction="column" gutterSize="s" responsive={false}>
+      <EuiText size="xs" color="subdued">
         {i18n.translate('workflows.accessAndRunAs.savedWithWorkflowNotice', {
           defaultMessage: 'Changes are saved when you save the workflow.',
         })}
       </EuiText>
-      <EuiButtonEmpty onClick={onClose}>
-        {i18n.translate('workflows.access.cancelButtonLabel', { defaultMessage: 'Cancel' })}
-      </EuiButtonEmpty>
-      <EuiButton
-        fill
-        onClick={apply}
-        isDisabled={!canApply}
-        data-test-subj="workflowAccessAndRunAsApply"
-      >
-        {i18n.translate('workflows.accessAndRunAs.applyButtonLabel', { defaultMessage: 'Apply' })}
-      </EuiButton>
+      <EuiFlexGroup justifyContent="flexEnd" gutterSize="s" responsive={false} wrap>
+        <EuiButtonEmpty onClick={onClose}>
+          {i18n.translate('workflows.access.cancelButtonLabel', { defaultMessage: 'Cancel' })}
+        </EuiButtonEmpty>
+        <EuiButton
+          fill
+          onClick={apply}
+          isDisabled={!canApply}
+          data-test-subj="workflowAccessAndRunAsApply"
+        >
+          {i18n.translate('workflows.accessAndRunAs.applyButtonLabel', { defaultMessage: 'Apply' })}
+        </EuiButton>
+      </EuiFlexGroup>
     </EuiFlexGroup>
   );
   if (editorYaml !== undefined) {

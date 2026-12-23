@@ -8,8 +8,9 @@
 import { EuiButtonGroup, EuiSpacer, EuiText, EuiTitle } from '@elastic/eui';
 import React from 'react';
 import { i18n } from '@kbn/i18n';
-import type { RunAsPermissions, WorkflowDetailDto } from '@kbn/workflows';
+import type { RunAsPermissions } from '@kbn/workflows';
 import { noInitiatorMessage } from '../../../../entities/workflows/store/workflow_detail/utils/run_as_access';
+import { getWorkflowOwnerName } from '../../../../shared/ui/owner_access_callout';
 
 export type RunAsPickerMode = keyof RunAsPermissions;
 
@@ -23,11 +24,7 @@ export const runAsLabels = {
   }),
 };
 
-export const getOwnerName = (workflow?: WorkflowDetailDto): string =>
-  workflow
-    ? (workflow.run_as_owner?.username ??
-      i18n.translate('workflows.editor.runAs.unknownOwner', { defaultMessage: 'Unknown owner' }))
-    : i18n.translate('workflows.editor.runAs.you', { defaultMessage: 'You' });
+export const getOwnerName = getWorkflowOwnerName;
 
 const getReason = (
   permission: RunAsPermissions[RunAsPickerMode] | undefined,
@@ -51,6 +48,10 @@ const getReason = (
     case 'needs_bind_permission':
       return i18n.translate('workflows.editor.runAs.needsBindPermission', {
         defaultMessage: 'Choosing a service account needs the manage_security privilege.',
+      });
+    case 'needs_unbind_permission':
+      return i18n.translate('workflows.editor.runAs.needsUnbindPermission', {
+        defaultMessage: 'Removing the service account requires the manage_security privilege.',
       });
     default:
       return i18n.translate('workflows.editor.runAs.unavailable', {
@@ -115,9 +116,17 @@ export const RunAsModeSelector = ({
           defaultMessage: 'Runs with the roles of the selected service account.',
         })}
       {!mode &&
-        i18n.translate('workflows.editor.runAs.notSetDescription', {
-          defaultMessage: 'Not set. Choose whose permissions this workflow runs with.',
-        })}
+        (permissions?.owner.allowed ||
+        permissions?.initiator.allowed ||
+        permissions?.service_account.allowed
+          ? i18n.translate('workflows.editor.runAs.legacyDescriptionEditable', {
+              defaultMessage:
+                'Uses legacy trigger behavior (manual runs use the caller; schedules use the last editor). Choose a mode to set a fixed execution identity.',
+            })
+          : i18n.translate('workflows.editor.runAs.legacyDescriptionReadOnly', {
+              defaultMessage:
+                'Uses legacy trigger behavior (manual runs use the caller; schedules use the last editor).',
+            }))}
     </EuiText>
   </div>
 );

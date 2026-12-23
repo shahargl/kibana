@@ -144,12 +144,48 @@ describe('Access and Run as', () => {
     expect(store.getState().detail.pendingAccess).toBeUndefined();
   });
 
+  it.each([false, true])(
+    'stages a named executor before the first save without writing the workflow (popup=%s)',
+    async (popup) => {
+      mockUserProfile.suggest.mockResolvedValue([
+        { uid: 'bob-uid', enabled: true, user: { username: 'bob' }, data: {} },
+      ]);
+      const draft = yaml.replace('initiator', 'owner');
+      const { store } = setup(undefined, popup, draft);
+      expect(await screen.findByText('Owner (you)')).toBeInTheDocument();
+      expect(mockUserProfile.suggest).toHaveBeenCalledWith(
+        '/internal/workflows/_suggest_user_profiles',
+        { name: '', size: 20, dataPath: 'avatar' }
+      );
+      await userEvent.click(screen.getByRole('combobox', { name: 'Find users' }));
+      await userEvent.click(await screen.findByRole('option', { name: /bob/ }));
+      await userEvent.click(screen.getByTestId('entityAccessControlRole-bob'));
+      await userEvent.click(screen.getByRole('option', { name: 'Executor' }));
+      expect(screen.getByTestId('runAsAccessSection')).toHaveTextContent('including connectors');
+      expect(store.getState().detail.pendingAccess).toBeUndefined();
+      await userEvent.click(screen.getByTestId('workflowAccessAndRunAsApply'));
+      expect(store.getState().detail.pendingAccess).toEqual({
+        ownerMode: true,
+        value: {
+          access_mode: 'private',
+          entries: [{ type: 'user', id: 'bob-uid', role: 'executor' }],
+        },
+      });
+      expect(store.getState().detail.yamlString).toBe(draft);
+      expect(mockHttp.get).not.toHaveBeenCalled();
+      expect(mockHttp.put).not.toHaveBeenCalled();
+      expect(mockHttp.post).not.toHaveBeenCalled();
+    }
+  );
+
   it('adds settings to a new workflow and stages an explicit public override', async () => {
     const { store } = setup(undefined, false, '# keep\nname: Example\nsteps: []\n');
     await waitFor(() => expect(screen.getByTestId('runAsModeOwner')).toBeEnabled());
     await userEvent.click(screen.getByTestId('runAsModeOwner'));
-    expect(screen.getByText(/Save the workflow before adding/)).toBeInTheDocument();
-    await userEvent.click(screen.getByText('Public'));
+    expect(screen.getByRole('combobox', { name: 'Find users' })).toBeInTheDocument();
+    await userEvent.click(screen.getByTestId('entityAccessControlMode'));
+    await userEvent.click(await screen.findByText('Public'));
+    expect(screen.queryByRole('combobox', { name: 'Find users' })).not.toBeInTheDocument();
     expect(screen.getByTestId('runAsAccessSection')).toHaveTextContent('including connectors');
     await userEvent.click(screen.getByTestId('workflowAccessAndRunAsApply'));
     expect(store.getState().detail.yamlString).toContain('# keep');
@@ -215,5 +251,46 @@ describe('Access and Run as', () => {
     setup(undefined, true, 'triggers:\n  - type: scheduled\nsteps: []');
     await waitFor(() => expect(screen.getByTestId('runAsModeOwner')).toBeEnabled());
     expect(screen.getByTestId('runAsModeInitiator')).toBeDisabled();
+  });
+
+  it('explains legacy trigger behavior without a prompt when no Run as mode is selectable', () => {
+    const legacyYaml = 'name: Legacy\nsteps: []\n';
+    setup(
+      {
+        ...workflow,
+        run_as_owner: undefined,
+        permissions: { manage: false, edit: true, read: true, execute: true },
+        run_as_permissions: {
+          owner: refused,
+          initiator: refused,
+          service_account: { allowed: false, reason: 'needs_bind_permission' },
+        },
+        yaml: legacyYaml,
+      },
+      true,
+      legacyYaml
+    );
+    expect(screen.getByTestId('runAsModeDescription')).toHaveTextContent(
+      'Uses legacy trigger behavior (manual runs use the caller; schedules use the last editor).'
+    );
+    expect(screen.getByTestId('runAsModeDescription')).not.toHaveTextContent('Choose a mode');
+  });
+
+  it('prompts an eligible legacy owner to opt in and falls back to createdBy for the owner label', async () => {
+    const legacyYaml = 'name: Legacy\nsteps: []\n';
+    setup(
+      {
+        ...workflow,
+        run_as_owner: undefined,
+        yaml: legacyYaml,
+      },
+      true,
+      legacyYaml
+    );
+    expect(screen.getByTestId('runAsModeDescription')).toHaveTextContent(
+      'Choose a mode to set a fixed execution identity.'
+    );
+    await userEvent.click(screen.getByTestId('runAsModeOwner'));
+    expect(screen.getByTestId('runAsModeDescription')).toHaveTextContent('legacy-user');
   });
 });
