@@ -21,10 +21,8 @@ import {
 import { setWorkflow } from '../../../entities/workflows/store/workflow_detail/slice';
 import { readRunAs } from '../../../entities/workflows/store/workflow_detail/utils/run_as_access';
 import { useKibana } from '../../../hooks/use_kibana';
-import {
-  getOwnerName,
-  runAsLabels,
-} from '../../../widgets/workflow_yaml_editor/ui/service_accounts/run_as_mode_selector';
+import { getWorkflowOwnerName } from '../../../shared/ui/owner_access_callout';
+import { runAsLabels } from '../../../widgets/workflow_yaml_editor/ui/service_accounts/run_as_mode_selector';
 
 const errors = {
   missing_metadata: i18n.translate('workflows.runAs.missingMetadata', {
@@ -92,7 +90,7 @@ export const useRunAsBadges = (enabled: boolean, canEdit: boolean): AppHeaderBad
 
   return useMemo(() => {
     if (!enabled) return [];
-    const name = getOwnerName(workflow);
+    const name = getWorkflowOwnerName(workflow);
     const mode = runAs ? (findRunAsMode(runAs) ?? 'service_account') : undefined;
     const badges: AppHeaderBadge[] = mode
       ? [

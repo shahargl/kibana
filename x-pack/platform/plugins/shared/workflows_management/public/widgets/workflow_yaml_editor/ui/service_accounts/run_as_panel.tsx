@@ -29,7 +29,7 @@ import { useQuery, useQueryClient } from '@kbn/react-query';
 import { KbnInfoCallout } from '@kbn/ui-callout';
 import type { RunAsPermissions } from '@kbn/workflows';
 import { RunAsAccessSection } from './run_as_access_section';
-import { getOwnerName, RunAsModeSelector, type RunAsPickerMode } from './run_as_mode_selector';
+import { RunAsModeSelector, type RunAsPickerMode } from './run_as_mode_selector';
 import {
   selectIsSaveInProgress,
   selectIsYamlSynced,
@@ -47,6 +47,7 @@ import {
 } from '../../../../entities/workflows/store/workflow_detail/utils/run_as_access';
 import { useKibana } from '../../../../hooks/use_kibana';
 import { getWorkflowTemplateCreator } from '../../../../shared/lib/workflow_creator';
+import { getWorkflowOwnerName } from '../../../../shared/ui/owner_access_callout';
 import { getPickerPermissions, getRunAsDraft } from '../../lib/service_accounts/run_as_draft';
 
 export const accessAndRunAsTitle = i18n.translate('workflows.accessAndRunAs.modalTitle', {
@@ -165,7 +166,7 @@ export const RunAsPanel = ({
       <>
         <RunAsModeSelector
           mode={mode}
-          ownerName={getOwnerName(workflow)}
+          ownerName={getWorkflowOwnerName(workflow)}
           permissions={permissions}
           onChange={changeMode}
         />

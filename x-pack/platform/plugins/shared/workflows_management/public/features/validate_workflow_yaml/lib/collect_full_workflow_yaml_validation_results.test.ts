@@ -199,6 +199,7 @@ describe('collectFullWorkflowYamlValidationResults', () => {
         yamlDocument: parseDocument(yamlString, { lineCounter }),
         context: {
           registry: emptyRegistry,
+          workflowZodSchema,
           isManaged: false,
           connectorTypes: { status: 'ready', value: {} },
           connectorsManagementUrl: 'http://test/connectors',

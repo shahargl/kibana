@@ -36,13 +36,14 @@ const toPlainObject = (document: Document): Record<string, unknown> | undefined 
 
 export const readRunAs = (document: Document): string | undefined => {
   const raw = document.getIn(['settings', 'run_as']);
+  if (typeof raw === 'string') {
+    return raw ? (findRunAsMode(raw) ?? raw) : undefined;
+  }
   const settings = toPlainObject(document)?.settings;
   const value =
-    typeof raw === 'string'
-      ? raw
-      : settings && typeof settings === 'object' && !Array.isArray(settings)
-        ? (settings as Record<string, unknown>).run_as
-        : undefined;
+    settings && typeof settings === 'object' && !Array.isArray(settings)
+      ? (settings as Record<string, unknown>).run_as
+      : undefined;
   return typeof value === 'string' && value ? (findRunAsMode(value) ?? value) : undefined;
 };
 

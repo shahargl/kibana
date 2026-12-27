@@ -10,7 +10,6 @@ import React from 'react';
 import { i18n } from '@kbn/i18n';
 import type { RunAsPermissions } from '@kbn/workflows';
 import { noInitiatorMessage } from '../../../../entities/workflows/store/workflow_detail/utils/run_as_access';
-import { getWorkflowOwnerName } from '../../../../shared/ui/owner_access_callout';
 
 export type RunAsPickerMode = keyof RunAsPermissions;
 
@@ -23,8 +22,6 @@ export const runAsLabels = {
     defaultMessage: 'Service account',
   }),
 };
-
-export const getOwnerName = getWorkflowOwnerName;
 
 const getReason = (
   permission: RunAsPermissions[RunAsPickerMode] | undefined,
