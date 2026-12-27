@@ -9,7 +9,6 @@ import { EuiButtonGroup, EuiSpacer, EuiText, EuiTitle } from '@elastic/eui';
 import React from 'react';
 import { i18n } from '@kbn/i18n';
 import type { RunAsPermissions } from '@kbn/workflows';
-import { noInitiatorMessage } from '../../../../entities/workflows/store/workflow_detail/utils/run_as_access';
 
 export type RunAsPickerMode = keyof RunAsPermissions;
 
@@ -46,7 +45,10 @@ const getReason = (
     case 'has_schedule':
     case 'has_event_trigger':
     case 'has_alert_action':
-      return noInitiatorMessage;
+      return i18n.translate('workflows.editor.runAs.noInitiatorPicker', {
+        defaultMessage:
+          'Remove the schedule, event, or alert trigger and save before selecting Initiator.',
+      });
     case 'needs_bind_permission':
       return i18n.translate('workflows.editor.runAs.needsBindPermission', {
         defaultMessage: 'Choosing a service account needs the manage_security privilege.',
