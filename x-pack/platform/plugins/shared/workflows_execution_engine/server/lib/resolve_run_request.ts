@@ -114,6 +114,15 @@ export const withRunRequest = async <T>(
   const stored = admission?.stored;
   if (admission && stored && shouldResolveOwnerRun({ workflow, inheritedIdentity, admission })) {
     const { spaceId, dependencies, context, bulkOwnerResolved } = admission;
+    if (bulkOwnerResolved) {
+      // `bulkScheduleWorkflow` already validated Owner admission before opening credentials.
+      const resolved = bulkOwnerResolved.get(stored);
+      if (!resolved) {
+        throw Boom.serverUnavailable('The workflow owner credential is unavailable. Please retry.');
+      }
+      if ('error' in resolved) throw resolved.error;
+      return callback({ starterRequest, ...resolved });
+    }
     await validateOwnerAdmission({
       starterRequest,
       workflow,
@@ -122,14 +131,6 @@ export const withRunRequest = async <T>(
       dependencies,
       context,
     });
-    if (bulkOwnerResolved) {
-      const resolved = bulkOwnerResolved.get(stored);
-      if (!resolved) {
-        throw Boom.serverUnavailable('The workflow owner credential is unavailable. Please retry.');
-      }
-      if ('error' in resolved) throw resolved.error;
-      return callback({ starterRequest, ...resolved });
-    }
     return withOwnerRequest(stored, spaceId, dependencies, (owner) =>
       callback({ starterRequest, ...owner })
     );
