@@ -45,6 +45,9 @@ import { WorkflowTaskManager } from '../workflow_task_manager/workflow_task_mana
 export interface RunWorkflowResult {
   /** Dormant queued `workflow:run` tasks must be deleted by Task Manager after handling. */
   shouldDeleteTask?: boolean;
+  /** Transient pre-execution identity failures defer cleanly rather than tripping interrupt recovery. */
+  retryAt?: Date;
+  identityRetries?: number;
 }
 
 async function runWorkflowWithRequest({
@@ -336,7 +339,9 @@ async function runWorkflowWithRequest({
 }
 
 export const runWorkflow = async (
-  params: Omit<Parameters<typeof runWorkflowWithRequest>[0], 'ownerWorkflow'>
+  params: Omit<Parameters<typeof runWorkflowWithRequest>[0], 'ownerWorkflow'> & {
+    identityRetries?: number;
+  }
 ): ReturnType<typeof runWorkflowWithRequest> => {
   const execution = await params.workflowExecutionRepository.getWorkflowExecutionById(
     params.workflowRunId,
@@ -394,6 +399,7 @@ export const runWorkflow = async (
       execution,
       ownerRun,
       initiatorRun,
+      identityRetries: params.identityRetries,
       params,
     });
   }

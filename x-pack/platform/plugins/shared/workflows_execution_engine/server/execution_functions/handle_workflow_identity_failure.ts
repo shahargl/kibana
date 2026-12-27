@@ -20,6 +20,7 @@ import {
 import type { WorkflowsMeteringService } from '../metering';
 import type { StepExecutionRepository } from '../repositories/step_execution_repository';
 import type { WorkflowExecutionRepository } from '../repositories/workflow_execution_repository';
+import { isPermanentMintFailure } from '../service_account_execution';
 import type {
   InternalResumeWorkflowExecution,
   WorkflowsExecutionEnginePluginStart,
@@ -27,9 +28,23 @@ import type {
 import type { ContextDependencies } from '../workflow_context_manager/types';
 import { WorkflowTaskManager } from '../workflow_task_manager/workflow_task_manager';
 
+/**
+ * Bounded backoff for transient pre-execution identity verification failures (e.g. ES or
+ * userProfile 503). Mirrors `WORKFLOW_MINT_RETRY_*` so a transient auth outage defers the task
+ * cleanly without tripping Task Manager interrupt recovery.
+ */
+export const WORKFLOW_IDENTITY_RETRY_LIMIT = 3;
+export const WORKFLOW_IDENTITY_RETRY_DELAY_MS = 30_000;
+
+export interface WorkflowIdentityDeferral {
+  retryAt: Date;
+  identityRetries: number;
+}
+
 export interface HandleWorkflowIdentityFailureParams {
   workflowRunId: string;
   spaceId: string;
+  signal?: AbortSignal;
   dependencies: ContextDependencies;
   logger: Logger;
   config: WorkflowsExecutionEngineConfig;
@@ -42,22 +57,25 @@ export interface HandleWorkflowIdentityFailureParams {
 }
 
 /**
- * Classifies and persists an identity-resolution error before execution starts, emits any
- * required start-failure event, runs pending cleanup, and rethrows the Task Manager error.
+ * Classifies an identity-resolution error before execution starts: defers transient outages up to
+ * `WORKFLOW_IDENTITY_RETRY_LIMIT` when a task retry budget is supplied, otherwise persists FAILED,
+ * emits any required start-failure event, runs pending cleanup, and rethrows the Task Manager error.
  */
 export const handleWorkflowIdentityFailure = async ({
   error,
   execution,
   ownerRun,
   initiatorRun,
+  identityRetries,
   params,
 }: {
   error: unknown;
   execution: EsWorkflowExecution;
   ownerRun: boolean;
   initiatorRun: boolean;
+  identityRetries?: number;
   params: HandleWorkflowIdentityFailureParams;
-}): Promise<never> => {
+}): Promise<WorkflowIdentityDeferral> => {
   const executionError = ownerRun
     ? getOwnerExecutionError(error)
     : initiatorRun
@@ -66,6 +84,24 @@ export const handleWorkflowIdentityFailure = async ({
 
   if (!executionError) {
     throw error;
+  }
+
+  if (
+    !params.signal?.aborted &&
+    !isPermanentMintFailure(error) &&
+    identityRetries !== undefined &&
+    identityRetries < WORKFLOW_IDENTITY_RETRY_LIMIT
+  ) {
+    const nextRetries = identityRetries + 1;
+    params.logger.warn(
+      `Retrying workflow execution ${params.workflowRunId} later: identity verification failed transiently (attempt ${nextRetries}/${WORKFLOW_IDENTITY_RETRY_LIMIT}): ${
+        error instanceof Error ? error.message : String(error)
+      }`
+    );
+    return {
+      retryAt: new Date(Date.now() + WORKFLOW_IDENTITY_RETRY_DELAY_MS * 2 ** identityRetries),
+      identityRetries: nextRetries,
+    };
   }
 
   const failedExecution = await finalizeWorkflowStartFailure({

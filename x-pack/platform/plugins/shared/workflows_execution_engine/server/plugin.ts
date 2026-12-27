@@ -735,6 +735,7 @@ export class WorkflowsExecutionEnginePlugin implements Plugin<
                   workflowsExecutionEngine,
                   meteringService: this.meteringService,
                   internalResumeWorkflowExecution: this.internalResumeWorkflowExecutionHandler,
+                  identityRetries: Number(taskInstance.state?.workflowIdentityRetries ?? 0),
                 });
 
                 // Prefer cancelled when TM aborted the claim so a later stamp does not
@@ -746,6 +747,16 @@ export class WorkflowsExecutionEnginePlugin implements Plugin<
                     outcome: 'cancelled',
                   });
                   return;
+                }
+
+                if (runResult?.retryAt) {
+                  return {
+                    runAt: runResult.retryAt,
+                    state: {
+                      ...taskInstance.state,
+                      workflowIdentityRetries: runResult.identityRetries,
+                    },
+                  };
                 }
 
                 const execution = await getExecutionForTaskRunEvent(
@@ -1034,7 +1045,7 @@ export class WorkflowsExecutionEnginePlugin implements Plugin<
               }
 
               try {
-                const { retryAt } = await resumeWorkflow({
+                const { retryAt, identityRetries } = await resumeWorkflow({
                   workflowExecutionRepository,
                   stepExecutionRepository,
                   workflowRunId,
@@ -1047,10 +1058,8 @@ export class WorkflowsExecutionEnginePlugin implements Plugin<
                   workflowsExecutionEngine,
                   meteringService: this.meteringService,
                   internalResumeWorkflowExecution: this.internalResumeWorkflowExecutionHandler,
+                  identityRetries: Number(taskInstance.state?.workflowIdentityRetries ?? 0),
                 });
-
-                // A parked runner rests at Standard; interactive wake-ups raise it through runSoon.
-                if (retryAt) return { runAt: retryAt, state: {}, priority: TaskPriority.Standard };
 
                 if (taskAbortController.signal.aborted) {
                   stampWorkflowTaskRunEventFields(setCustomTaskRunEventFields, {
@@ -1060,6 +1069,19 @@ export class WorkflowsExecutionEnginePlugin implements Plugin<
                   });
                   return;
                 }
+
+                if (retryAt && identityRetries !== undefined) {
+                  return {
+                    runAt: retryAt,
+                    state: {
+                      ...taskInstance.state,
+                      workflowIdentityRetries: identityRetries,
+                    },
+                  };
+                }
+
+                // A parked runner rests at Standard; interactive wake-ups raise it through runSoon.
+                if (retryAt) return { runAt: retryAt, state: {}, priority: TaskPriority.Standard };
 
                 const execution = await getExecutionForTaskRunEvent(
                   workflowExecutionRepository,

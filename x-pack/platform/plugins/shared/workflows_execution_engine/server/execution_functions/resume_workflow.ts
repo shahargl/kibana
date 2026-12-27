@@ -235,8 +235,8 @@ async function resumeWorkflowWithRequest({
 }
 
 export const resumeWorkflow = async (
-  params: Parameters<typeof resumeWorkflowWithRequest>[0]
-): ReturnType<typeof resumeWorkflowWithRequest> => {
+  params: Parameters<typeof resumeWorkflowWithRequest>[0] & { identityRetries?: number }
+): Promise<{ retryAt?: Date; identityRetries?: number }> => {
   const execution = await params.workflowExecutionRepository.getWorkflowExecutionById(
     params.workflowRunId,
     params.spaceId
@@ -313,6 +313,7 @@ export const resumeWorkflow = async (
       execution,
       ownerRun,
       initiatorRun,
+      identityRetries: params.identityRetries,
       params,
     });
   }

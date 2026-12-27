@@ -19,6 +19,10 @@ import {
   createMockStepExecutionRepository,
   createMockWorkflowExecutionEngineConfig,
 } from './execution_functions_test_utils';
+import {
+  WORKFLOW_IDENTITY_RETRY_DELAY_MS,
+  WORKFLOW_IDENTITY_RETRY_LIMIT,
+} from './handle_workflow_identity_failure';
 import { resumeWorkflow } from './resume_workflow';
 import { runWorkflow } from './run_workflow';
 import { setupDependencies } from './setup_dependencies';
@@ -691,4 +695,188 @@ describe.each([
       });
     }
   );
+
+  it('defers transient 503 initiator auth failures without failing the execution and recovers on retry', async () => {
+    const { params } = setup({
+      status: ExecutionStatus.PENDING,
+      workflowDefinition: {
+        version: '1',
+        name: 'Initiator workflow',
+        enabled: true,
+        triggers: [{ type: 'manual' }],
+        steps: [],
+        settings: { run_as: 'initiator', concurrency: { strategy: 'queue', max: 1 } },
+      },
+      effectiveIdentity: {
+        type: 'user',
+        mode: 'initiator',
+        username: 'alice',
+        realm: 'native',
+        profileUid: 'u_alice',
+      },
+    });
+    const authenticate = jest
+      .fn()
+      .mockRejectedValueOnce({ statusCode: 503 })
+      .mockResolvedValueOnce({
+        username: 'alice',
+        enabled: true,
+        authentication_realm: { name: 'native', type: 'native' },
+      });
+    jest.spyOn(params.dependencies.coreStart.elasticsearch.client, 'asScoped').mockReturnValue({
+      asCurrentUser: { security: { authenticate } },
+    } as never);
+    jest
+      .spyOn(params.dependencies.coreStart.userProfile, 'getCurrentProfileId')
+      .mockResolvedValue('u_alice');
+    params.fakeRequest = httpServerMock.createKibanaRequest({ spaceId: 'default' });
+
+    const before = Date.now();
+    const deferred = await execute({ ...params, identityRetries: 0 });
+    expect(deferred).toMatchObject({ identityRetries: 1 });
+    expect(deferred?.retryAt).toBeInstanceOf(Date);
+    expect(deferred!.retryAt!.getTime()).toBeGreaterThanOrEqual(
+      before + WORKFLOW_IDENTITY_RETRY_DELAY_MS
+    );
+    expect(setupDependencies).not.toHaveBeenCalled();
+    expect(drainConcurrencyQueueSlots).not.toHaveBeenCalled();
+    expect(
+      (await params.workflowExecutionRepository.getWorkflowExecutionById('child', 'default'))
+        ?.status
+    ).toBe(ExecutionStatus.PENDING);
+
+    // Second attempt succeeds past identity verification into setupDependencies.
+    const sentinel = new Error('entered-execution');
+    jest.mocked(setupDependencies).mockRejectedValueOnce(sentinel);
+    await expect(execute({ ...params, identityRetries: deferred!.identityRetries })).rejects.toBe(
+      sentinel
+    );
+    expect(setupDependencies).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not defer permanent 401 initiator auth failures even when retry budget remains', async () => {
+    const { params } = setup({
+      status: ExecutionStatus.PENDING,
+      workflowDefinition: {
+        version: '1',
+        name: 'Initiator workflow',
+        enabled: true,
+        triggers: [{ type: 'manual' }],
+        steps: [],
+        settings: { run_as: 'initiator', concurrency: { strategy: 'queue', max: 1 } },
+      },
+      effectiveIdentity: {
+        type: 'user',
+        mode: 'initiator',
+        username: 'alice',
+        realm: 'native',
+        profileUid: 'u_alice',
+      },
+    });
+    jest.spyOn(params.dependencies.coreStart.elasticsearch.client, 'asScoped').mockReturnValue({
+      asCurrentUser: {
+        security: { authenticate: jest.fn().mockRejectedValue({ statusCode: 401 }) },
+      },
+    } as never);
+    params.fakeRequest = httpServerMock.createKibanaRequest({ spaceId: 'default' });
+
+    let caught: unknown;
+    try {
+      await execute({ ...params, identityRetries: 0 });
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(caught).toBeInstanceOf(Error);
+    expect(getErrorSource(caught as Error)).toBe(TaskErrorSource.USER);
+    expect(isWorkflowIdentityTaskError(caught)).toBe(true);
+    expect(
+      await params.workflowExecutionRepository.getWorkflowExecutionById('child', 'default')
+    ).toMatchObject({
+      status: ExecutionStatus.FAILED,
+      error: { type: 'InitiatorExecutionError' },
+    });
+  });
+
+  it('finalizes FAILED once transient 503 initiator auth retries are exhausted', async () => {
+    const { params } = setup({
+      status: ExecutionStatus.PENDING,
+      workflowDefinition: {
+        version: '1',
+        name: 'Initiator workflow',
+        enabled: true,
+        triggers: [{ type: 'manual' }],
+        steps: [],
+        settings: { run_as: 'initiator', concurrency: { strategy: 'queue', max: 1 } },
+      },
+      effectiveIdentity: {
+        type: 'user',
+        mode: 'initiator',
+        username: 'alice',
+        realm: 'native',
+        profileUid: 'u_alice',
+      },
+    });
+    jest.spyOn(params.dependencies.coreStart.elasticsearch.client, 'asScoped').mockReturnValue({
+      asCurrentUser: {
+        security: { authenticate: jest.fn().mockRejectedValue({ statusCode: 503 }) },
+      },
+    } as never);
+    params.fakeRequest = httpServerMock.createKibanaRequest({ spaceId: 'default' });
+
+    let caught: unknown;
+    try {
+      await execute({ ...params, identityRetries: WORKFLOW_IDENTITY_RETRY_LIMIT });
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(caught).toBeInstanceOf(Error);
+    expect(getErrorSource(caught as Error)).toBeUndefined();
+    expect(isWorkflowIdentityTaskError(caught)).toBe(false);
+    expect(
+      await params.workflowExecutionRepository.getWorkflowExecutionById('child', 'default')
+    ).toMatchObject({
+      status: ExecutionStatus.FAILED,
+      error: {
+        type: 'InitiatorExecutionError',
+        message: 'Could not authenticate the workflow initiator. Please retry.',
+      },
+    });
+  });
+
+  it('defers transient 503 owner credential failures without failing the execution', async () => {
+    const { params } = setup({
+      status: ExecutionStatus.PENDING,
+      workflowUid: 'wf-uid-1',
+      workflowDefinition: {
+        version: '1',
+        name: 'Owner workflow',
+        enabled: true,
+        triggers: [{ type: 'manual' }],
+        steps: [],
+        settings: { run_as: 'owner', concurrency: { strategy: 'queue', max: 1 } },
+      },
+      effectiveIdentity: {
+        type: 'user',
+        mode: 'owner',
+        username: 'alice',
+        realm: 'native',
+        profileUid: 'u_alice',
+        activationId: 'act-1',
+      },
+    });
+    jest
+      .spyOn(params.dependencies.coreStart.elasticsearch.client.asInternalUser, 'get')
+      .mockRejectedValue(Boom.serverUnavailable('ES temporarily unavailable'));
+
+    const deferred = await execute({ ...params, identityRetries: 0 });
+    expect(deferred).toMatchObject({ identityRetries: 1 });
+    expect(deferred?.retryAt).toBeInstanceOf(Date);
+    expect(drainConcurrencyQueueSlots).not.toHaveBeenCalled();
+    expect(
+      (await params.workflowExecutionRepository.getWorkflowExecutionById('child', 'default'))
+        ?.status
+    ).toBe(ExecutionStatus.PENDING);
+  });
 });
