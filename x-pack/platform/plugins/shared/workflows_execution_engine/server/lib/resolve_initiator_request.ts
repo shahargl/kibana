@@ -182,10 +182,19 @@ export const assertInitiatorRequest = async (
     }
     throw invalidCredential();
   });
+  const currentProfileId = identity.profileUid
+    ? await core.userProfile.getCurrentProfileId({ request }).catch((error: unknown) => {
+        const statusCode = getErrorStatusCode(error);
+        if (statusCode === 401 || statusCode === 403) {
+          throw invalidCredential();
+        }
+        throw unavailable();
+      })
+    : undefined;
   if (
     user.username !== identity.username ||
     (identity.profileUid
-      ? (await core.userProfile.getCurrentProfileId({ request })) !== identity.profileUid
+      ? currentProfileId !== identity.profileUid
       : user.authentication_realm?.name !== identity.realm)
   ) {
     throw invalidCredential();

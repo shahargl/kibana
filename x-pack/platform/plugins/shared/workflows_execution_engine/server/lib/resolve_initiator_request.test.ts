@@ -102,4 +102,48 @@ describe('resolveInitiatorRequest and assertInitiatorRequest error classificatio
       message: 'Could not authenticate the workflow initiator. Please retry.',
     });
   });
+
+  it('classifies getCurrentProfileId 401/403 as 403 and transient errors as 503', async () => {
+    const coreStart = coreMock.createStart();
+    const scoped = elasticsearchServiceMock.createScopedClusterClient();
+    scoped.asCurrentUser.security.authenticate.mockResolvedValue({
+      username: 'alice',
+      enabled: true,
+      authentication_type: 'api_key',
+      authentication_realm: { name: 'native', type: 'native' },
+    } as never);
+    jest.spyOn(coreStart.elasticsearch.client, 'asScoped').mockReturnValue(scoped);
+    jest
+      .spyOn(coreStart.security.authc, 'getPrincipal')
+      .mockReturnValue({ type: 'api_key', id: 'key-1' } as never);
+    const request = httpServerMock.createKibanaRequest({ spaceId: 'default' });
+    Object.defineProperty(request, 'isFakeRequest', { value: true });
+
+    jest
+      .spyOn(coreStart.userProfile, 'getCurrentProfileId')
+      .mockRejectedValueOnce({ statusCode: 401 })
+      .mockRejectedValueOnce({ statusCode: 503 })
+      .mockRejectedValueOnce(new Error('ECONNRESET'));
+
+    await expect(
+      assertInitiatorRequest(createInitiatorExecution(), request, coreStart)
+    ).rejects.toMatchObject({
+      output: { statusCode: 403 },
+      message: INITIATOR_CREDENTIAL_ERROR.message,
+    });
+
+    await expect(
+      assertInitiatorRequest(createInitiatorExecution(), request, coreStart)
+    ).rejects.toMatchObject({
+      output: { statusCode: 503 },
+      message: 'Could not authenticate the workflow initiator. Please retry.',
+    });
+
+    await expect(
+      assertInitiatorRequest(createInitiatorExecution(), request, coreStart)
+    ).rejects.toMatchObject({
+      output: { statusCode: 503 },
+      message: 'Could not authenticate the workflow initiator. Please retry.',
+    });
+  });
 });
