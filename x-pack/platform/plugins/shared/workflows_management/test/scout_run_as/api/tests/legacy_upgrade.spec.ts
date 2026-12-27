@@ -541,6 +541,26 @@ apiTest.describe(
             stepExecutions: [{ output: { username: creator.username } }],
           });
           expect(run.effectiveIdentity).toBeUndefined();
+
+          const read = await workflows.read(created.id, creator);
+          expect(read.run_as_permissions).toMatchObject({
+            owner: { allowed: false, reason: 'missing_workflow_uid' },
+            initiator: { allowed: false, reason: 'missing_workflow_uid' },
+          });
+
+          const ownerOptIn = await apiClient.put(`${workflowPath}/${created.id}`, {
+            headers: creator.headers,
+            body: { yaml: workflowYaml('owner', SCHEDULED_TRIGGER) },
+          });
+          expect(ownerOptIn).toHaveStatusCode(400);
+          expect(ownerOptIn.body.message).toContain('UID');
+
+          const initiatorOptIn = await apiClient.put(`${workflowPath}/${created.id}`, {
+            headers: creator.headers,
+            body: { yaml: workflowYaml('initiator') },
+          });
+          expect(initiatorOptIn).toHaveStatusCode(400);
+          expect(initiatorOptIn.body.message).toContain('UID');
         } finally {
           await workflows.update(created.id, { enabled: false });
         }
