@@ -74,7 +74,9 @@ export class WorkflowsPlugin implements Plugin<
     this.logger.debug('Workflows Management: Setup');
 
     registerUISettings(core, plugins, { formsEnabled: this.config.forms.enabled });
-    if (plugins.taskManager) registerOwnerCredentialOwner(plugins.taskManager);
+    const ownerCredentials = plugins.taskManager
+      ? registerOwnerCredentialOwner(plugins.taskManager)
+      : undefined;
     registerLibraryEventTypes(core.analytics);
     if (plugins.usageCollection) {
       registerLibraryUsageCollector({
@@ -115,7 +117,8 @@ export class WorkflowsPlugin implements Plugin<
       this.logger,
       this.kibanaVersion,
       this.formsService,
-      this.config.runAsModes.enabled
+      this.config.runAsModes.enabled,
+      ownerCredentials
     );
     this.workflowsService = workflowsService;
 
