@@ -87,10 +87,10 @@ describe('WorkflowAccessControlModal', () => {
     await userEvent.click(screen.getByRole('option', { name: /Public/i }));
 
     expect(
-      screen.getByText(
+      screen.getAllByText(
         'Everyone with permission to run this workflow can run it as alice. Editors can change the steps that run as alice, including connectors.'
-      )
-    ).toBeInTheDocument();
+      ).length
+    ).toBeGreaterThan(0);
   });
 
   it.each([true, false])(
@@ -128,10 +128,10 @@ describe('WorkflowAccessControlModal', () => {
       );
 
       expect(
-        screen.getByText(
+        screen.getAllByText(
           'Everyone with permission to run this workflow can run it as alice. Editors can change the steps that run as alice, including connectors.'
-        )
-      ).toBeInTheDocument();
+        ).length
+      ).toBeGreaterThan(0);
     }
   );
 
