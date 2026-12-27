@@ -22,6 +22,7 @@ import { resumeWorkflow } from './resume_workflow';
 import { runWorkflow } from './run_workflow';
 import { setupDependencies } from './setup_dependencies';
 import { drainConcurrencyQueueSlots } from '../concurrency/concurrency_queue_drainer';
+import { UNSUPPORTED_INITIATOR } from '../lib/unsupported_run_as_mode';
 import { isWorkflowIdentityTaskError } from '../lib/workflow_identity_task_error';
 import { WorkflowsMeteringService } from '../metering';
 import { workflowsExecutionEngineMock } from '../mocks';
@@ -132,6 +133,9 @@ const setup = (overrides: Partial<EsWorkflowExecution> = {}) => {
   };
 };
 
+const expectedUnsupportedRunAsMessage = (mode: string) =>
+  mode === 'initiator' ? UNSUPPORTED_INITIATOR : `Run as ${mode} isn't supported on this path yet.`;
+
 describe.each([
   ['run', runWorkflow],
   ['resume', resumeWorkflow],
@@ -147,7 +151,7 @@ describe.each([
       const { params, accounts } = setup({
         effectiveIdentity: { type: 'user', mode, username: 'alice', realm: 'native' },
       });
-      const message = `Run as ${mode} isn't supported on this path yet.`;
+      const message = expectedUnsupportedRunAsMessage(mode);
       await expect(execute(params)).rejects.toThrow(message);
       expect(accounts.withScopedRequestForWorkload).not.toHaveBeenCalled();
       expect(setupDependencies).not.toHaveBeenCalled();
@@ -178,9 +182,7 @@ describe.each([
           settings: { run_as: ` ${mode.toUpperCase()} ` },
         },
       });
-      await expect(execute(params)).rejects.toThrow(
-        `Run as ${mode} isn't supported on this path yet.`
-      );
+      await expect(execute(params)).rejects.toThrow(expectedUnsupportedRunAsMessage(mode));
       expect(accounts.withScopedRequestForWorkload).not.toHaveBeenCalled();
       expect(setupDependencies).not.toHaveBeenCalled();
     }
@@ -596,7 +598,7 @@ describe.each([
         caught = error;
       }
 
-      const expectedMessage = `Run as ${mode} isn't supported on this path yet.`;
+      const expectedMessage = expectedUnsupportedRunAsMessage(mode);
       expect(caught).toBeInstanceOf(Error);
       if (!(caught instanceof Error)) {
         throw new Error('Expected run/resume to reject with an Error');

@@ -8,27 +8,16 @@
 import type { KibanaRequest, Logger } from '@kbn/core/server';
 import { ExecutionStatus, isTerminalStatus, WorkflowRepository } from '@kbn/workflows';
 import { completeStartFailureCleanup } from './complete_start_failure_cleanup';
-import {
-  finalizeOrphanedCancellation,
-  finalizeWorkflowStartFailure,
-} from './finalize_workflow_start_failure';
+import { finalizeOrphanedCancellation } from './finalize_workflow_start_failure';
 import { handlePostExecutionLoop } from './handle_post_execution_loop';
+import { handleWorkflowIdentityFailure } from './handle_workflow_identity_failure';
 import { setupDependencies } from './setup_dependencies';
 import { isWorkflowGraphSetupError } from './workflow_graph_setup_error';
 import type { WorkflowsExecutionEngineConfig } from '../config';
 import { emitWorkflowExecutionFailedEventIfFailed } from '../lib/emit_workflow_execution_failed_event';
-import { emitWorkflowStartFailureEvent } from '../lib/emit_workflow_start_failure_event';
-import {
-  assertInitiatorRequest,
-  INITIATOR_CREDENTIAL_ERROR,
-  isInitiatorRun,
-} from '../lib/resolve_initiator_request';
-import { getOwnerExecutionError, isOwnerRun } from '../lib/resolve_owner_request';
+import { assertInitiatorRequest, isInitiatorRun } from '../lib/resolve_initiator_request';
+import { isOwnerRun } from '../lib/resolve_owner_request';
 import { withOwnerResumeRequest } from '../lib/resolve_resume_request';
-import {
-  getWorkflowIdentityFailure,
-  toWorkflowIdentityTaskError,
-} from '../lib/workflow_identity_task_error';
 import type { WorkflowsMeteringService } from '../metering';
 import type { StepExecutionRepository } from '../repositories/step_execution_repository';
 import type { WorkflowExecutionRepository } from '../repositories/workflow_execution_repository';
@@ -319,33 +308,12 @@ export const resumeWorkflow = async (
     );
   } catch (error) {
     if (enteredExecution) throw error;
-    const executionError = ownerRun
-      ? getOwnerExecutionError(error)
-      : initiatorRun
-        ? INITIATOR_CREDENTIAL_ERROR
-        : getWorkflowIdentityFailure(execution, error);
-    if (executionError) {
-      const failedExecution = await finalizeWorkflowStartFailure({
-        ...params,
-        error: executionError,
-      });
-      if (!failedExecution) throw toWorkflowIdentityTaskError(error);
-      if (!ownerRun && !initiatorRun && failedExecution.status === ExecutionStatus.FAILED) {
-        await emitWorkflowStartFailureEvent({
-          execution: failedExecution,
-          request: params.fakeRequest,
-          emitEvent: params.workflowsExecutionEngine.triggerEvents.emitEvent,
-          logger: params.logger,
-          maxEventChainDepth: params.config.eventDriven.maxChainDepth,
-        });
-      }
-      await completeStartFailureCleanup(failedExecution, {
-        ...params,
-        workflowTaskManager: new WorkflowTaskManager(params.dependencies.taskManager),
-        cloudSetup: params.dependencies.cloudSetup,
-      });
-      throw toWorkflowIdentityTaskError(error);
-    }
-    throw error;
+    return await handleWorkflowIdentityFailure({
+      error,
+      execution,
+      ownerRun,
+      initiatorRun,
+      params,
+    });
   }
 };

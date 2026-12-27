@@ -133,6 +133,7 @@ describe('resolveRunRequest', () => {
       starterRequest,
       workflow: ownerWorkflow,
       admission: {
+        path: 'bulk',
         stored,
         spaceId: 'default',
         dependencies,
