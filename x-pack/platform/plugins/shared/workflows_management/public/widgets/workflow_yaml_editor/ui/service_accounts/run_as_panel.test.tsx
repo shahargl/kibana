@@ -221,6 +221,36 @@ describe('Access and Run as', () => {
     }
   );
 
+  it('disables Owner and Initiator and explains why when a legacy workflow has no workflowUid', async () => {
+    const legacyYaml = 'name: Legacy\nsteps: []\n';
+    setup(
+      {
+        ...workflow,
+        workflowUid: undefined,
+        run_as_owner: undefined,
+        run_as_permissions: {
+          owner: { allowed: false, reason: 'missing_workflow_uid' },
+          initiator: { allowed: false, reason: 'missing_workflow_uid' },
+          service_account: allowed,
+        },
+        yaml: legacyYaml,
+      },
+      true,
+      legacyYaml
+    );
+    expect(screen.getByTestId('runAsModeOwner')).toBeDisabled();
+    expect(screen.getByTestId('runAsModeInitiator')).toBeDisabled();
+    expect(screen.getByTestId('runAsModeServiceAccount')).toBeEnabled();
+    const ownerAnchor = screen.getByTestId('runAsModeOwner').parentElement;
+    expect(ownerAnchor).not.toBeNull();
+    await userEvent.hover(ownerAnchor!);
+    expect(
+      await screen.findByText(
+        'This legacy workflow has no workflow UID and cannot use Owner or Initiator.'
+      )
+    ).toBeInTheDocument();
+  });
+
   it('respects server refusals even when the current choice is disabled', () => {
     setup({
       ...workflow,

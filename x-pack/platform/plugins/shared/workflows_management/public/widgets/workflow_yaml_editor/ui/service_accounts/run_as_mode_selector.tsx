@@ -41,6 +41,11 @@ const getReason = (
       return i18n.translate('workflows.editor.runAs.noOwnerProfile', {
         defaultMessage: 'A verified workflow owner profile is required.',
       });
+    case 'missing_workflow_uid':
+      return i18n.translate('workflows.editor.runAs.missingWorkflowUid', {
+        defaultMessage:
+          'This legacy workflow has no workflow UID and cannot use Owner or Initiator.',
+      });
     case 'has_schedule':
     case 'has_event_trigger':
     case 'has_alert_action':

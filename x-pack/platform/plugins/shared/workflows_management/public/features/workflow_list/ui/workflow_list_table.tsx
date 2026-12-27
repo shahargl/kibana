@@ -35,7 +35,6 @@ import type {
 } from '@kbn/workflows';
 import { WorkflowTriggersAndSteps } from './workflow_triggers_and_steps';
 import type { WorkflowTrigger } from '../../../../common/lib/trigger_types';
-import { useKibana } from '../../../hooks/use_kibana';
 import {
   getRunTooltipContent,
   ManagedWorkflowBadge,
@@ -91,7 +90,6 @@ const WorkflowNameCell = React.memo(
     workflowsListSearch: string;
   }) => {
     const routerHistory = useHistory();
-    const modesEnabled = useKibana().services.workflowsManagement?.runAsModesEnabled;
     const { name } = item;
 
     return (
@@ -128,15 +126,6 @@ const WorkflowNameCell = React.memo(
                   </EuiText>
                 )}
               </EuiFlexItem>
-              {modesEnabled && item.run_as_needs_repair && (
-                <EuiFlexItem grow={false}>
-                  <EuiBadge color="warning" data-test-subj="workflowRunAsNeedsRepair">
-                    {i18n.translate('workflows.runAs.needsRepair', {
-                      defaultMessage: 'Needs repair',
-                    })}
-                  </EuiBadge>
-                </EuiFlexItem>
-              )}
             </EuiFlexGroup>
           </EuiFlexItem>
           <EuiFlexItem>
