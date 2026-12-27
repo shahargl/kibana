@@ -48,6 +48,13 @@ export const supportsInitiatorSource = (
 };
 
 const invalid = () => Boom.forbidden(UNSUPPORTED_INITIATOR);
+const unavailable = () =>
+  Boom.serverUnavailable('Could not authenticate the workflow initiator. Please retry.');
+
+const getErrorStatusCode = (error: unknown): number | undefined => {
+  const err = error as { statusCode?: number; meta?: { statusCode?: number } } | undefined;
+  return err?.statusCode ?? err?.meta?.statusCode;
+};
 
 /** Authenticate the task key itself. A fake request can carry an unrelated original user. */
 const authenticateTask = async (request: KibanaRequest, core: CoreStart) => {
@@ -62,8 +69,12 @@ const authenticateTask = async (request: KibanaRequest, core: CoreStart) => {
   const user = await core.elasticsearch.client
     .asScoped(request)
     .asCurrentUser.security.authenticate()
-    .catch(() => {
-      throw invalid();
+    .catch((error: unknown) => {
+      const statusCode = getErrorStatusCode(error);
+      if (statusCode === 401 || statusCode === 403) {
+        throw invalid();
+      }
+      throw unavailable();
     });
   if (
     user.enabled === false ||
@@ -140,6 +151,14 @@ export const INITIATOR_CREDENTIAL_ERROR = {
   message: 'The workflow initiator credential is missing or invalid.',
 } as const;
 
+export const getInitiatorExecutionError = (error: unknown) => ({
+  type: INITIATOR_CREDENTIAL_ERROR.type,
+  message:
+    Boom.isBoom(error) && error.output.statusCode >= 500
+      ? error.message
+      : INITIATOR_CREDENTIAL_ERROR.message,
+});
+
 /** Check the retained task at first claim and on every continuation, without obtaining a new key. */
 export const assertInitiatorRequest = async (
   execution: EsWorkflowExecution,
@@ -157,7 +176,10 @@ export const assertInitiatorRequest = async (
   ) {
     throw invalidCredential();
   }
-  const user = await authenticateTask(request, core).catch(() => {
+  const user = await authenticateTask(request, core).catch((error: unknown) => {
+    if (Boom.isBoom(error) && error.output.statusCode >= 500) {
+      throw error;
+    }
     throw invalidCredential();
   });
   if (

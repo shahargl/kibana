@@ -6,6 +6,7 @@
  */
 
 import Boom from '@hapi/boom';
+import { httpServerMock } from '@kbn/core/server/mocks';
 import { getErrorSource, TaskErrorSource } from '@kbn/task-manager-plugin/server/task_running';
 import { usageApiPluginMock } from '@kbn/usage-api-plugin/server/mocks';
 import { ExecutionStatus } from '@kbn/workflows';
@@ -619,6 +620,75 @@ describe.each([
         message: expect.stringContaining(expectedMessage),
       });
       expect(drainConcurrencyQueueSlots).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it.each([
+    {
+      label: 'permanent 401 auth failure',
+      authError: { statusCode: 401 },
+      expectedSource: TaskErrorSource.USER,
+      expectedIdentityError: true,
+      expectedMessage: 'The workflow initiator credential is missing or invalid.',
+    },
+    {
+      label: 'transient 503 outage',
+      authError: { statusCode: 503 },
+      expectedSource: undefined,
+      expectedIdentityError: false,
+      expectedMessage: 'Could not authenticate the workflow initiator. Please retry.',
+    },
+  ])(
+    'classifies an initiator $label accurately for Task Manager and execution error reporting',
+    async ({ authError, expectedSource, expectedIdentityError, expectedMessage }) => {
+      const { params } = setup({
+        workflowDefinition: {
+          version: '1',
+          name: 'Initiator workflow',
+          enabled: true,
+          triggers: [{ type: 'manual' }],
+          steps: [],
+          settings: { run_as: 'initiator', concurrency: { strategy: 'queue', max: 1 } },
+        },
+        effectiveIdentity: {
+          type: 'user',
+          mode: 'initiator',
+          username: 'alice',
+          realm: 'native',
+          profileUid: 'u_alice',
+        },
+      });
+      const scoped = {
+        asCurrentUser: {
+          security: {
+            authenticate: jest.fn().mockRejectedValue(authError),
+          },
+        },
+      };
+      jest
+        .spyOn(params.dependencies.coreStart.elasticsearch.client, 'asScoped')
+        .mockReturnValue(scoped as never);
+      params.fakeRequest = httpServerMock.createKibanaRequest({ spaceId: 'default' });
+
+      let caught: unknown;
+      try {
+        await execute(params);
+      } catch (error) {
+        caught = error;
+      }
+
+      expect(caught).toBeInstanceOf(Error);
+      expect(getErrorSource(caught as Error)).toBe(expectedSource);
+      expect(isWorkflowIdentityTaskError(caught)).toBe(expectedIdentityError);
+      expect(
+        await params.workflowExecutionRepository.getWorkflowExecutionById('child', 'default')
+      ).toMatchObject({
+        status: ExecutionStatus.FAILED,
+        error: {
+          type: 'InitiatorExecutionError',
+          message: expectedMessage,
+        },
+      });
     }
   );
 });
